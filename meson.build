@@ -56,13 +56,14 @@ if get_option('trace')
 endif
 
 # Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls,
-# src/win.c the event loop's helpers, and src/transport_win.c stands in for
-# the TCP transport, which ovpn-dco-win cannot carry yet.
+# src/platform_win.c configures the adapter (IP Helper API), src/win.c has
+# the event loop's helpers, and src/transport_win.c stands in for the TCP
+# transport, which ovpn-dco-win cannot carry yet.
 platform_deps = []
 if host_machine.system() != 'windows'
     uvpn_sources += ['src/transport.c']
 else
-    uvpn_sources += ['src/transport_win.c', 'src/win.c']
+    uvpn_sources += ['src/platform_win.c', 'src/transport_win.c', 'src/win.c']
     cc = meson.get_compiler('c')
     if cc.get_id() != 'msvc'
         error('Windows builds use MSVC (run meson with --vsenv)')

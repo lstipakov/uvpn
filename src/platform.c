@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
  * uvpn — platform operations: default ip(8) implementation and the
- * managed-tun (embedder-owned device) implementation
+ * managed-tun (embedder-owned device) implementation.  On Windows the
+ * default table configures the adapter through the IP Helper API instead
+ * of ip(8) (platform_win.c).
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -12,11 +14,15 @@
 
 #include "log.h"
 #include "platform.h"
+#ifdef _WIN32
+#include "platform_win.h"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Default ops: shell out to ip(8), the standalone-daemon behaviour     */
 /* ------------------------------------------------------------------ */
 
+#ifndef _WIN32
 static int run(const char *cmd)
 {
 	int ret = system(cmd);
@@ -75,18 +81,21 @@ static int ip_route_del(const char *ifname, const char *dst, int prefix)
 		 ifname);
 	return run(cmd);
 }
+#endif /* !_WIN32 */
 
 static void ip_socket_created(int fd)
 {
 	(void)fd; /* nothing to do on plain Linux */
 }
 
+#ifndef _WIN32
 static void ip_dns_add(const char *addr)
 {
 	/* resolv.conf/resolved integration is out of scope for the
 	 * standalone daemon */
 	logmsg("uvpn: ignoring pushed DNS %s (unsupported here)\n", addr);
 }
+#endif /* !_WIN32 */
 
 static void ip_redirect_gateway(const char *ifname, bool ipv4, bool ipv6)
 {
@@ -121,12 +130,21 @@ static void ip_auth_pending(const char *peer, const char *extra,
 }
 
 static const struct platform_ops ip_ops = {
+#ifdef _WIN32
+	.link_up = win_link_up,
+	.addr_add = win_addr_add,
+	.addr_del = win_addr_del,
+	.route_add = win_route_add,
+	.route_del = win_route_del,
+	.dns_add = win_dns_add,
+#else
 	.link_up = ip_link_up,
 	.addr_add = ip_addr_add,
 	.addr_del = ip_addr_del,
 	.route_add = ip_route_add,
 	.route_del = ip_route_del,
 	.dns_add = ip_dns_add,
+#endif
 	.redirect_gateway = ip_redirect_gateway,
 	.configured = ip_configured,
 	.stats = ip_stats,
