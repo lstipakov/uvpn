@@ -8,9 +8,8 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <errno.h>
-#include <netdb.h>
 #ifdef UVPN_TRACE
 #include <stdarg.h>
 #endif
@@ -18,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -1894,9 +1892,9 @@ static bool remote_cert_tls_ok(struct session *sess, X509 *cert)
 	return ok;
 }
 
-static int verify_peer_fingerprint_cb(int preverify_ok __attribute__((unused)),
-				      X509_STORE_CTX *ctx)
+static int verify_peer_fingerprint_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
@@ -1957,9 +1955,9 @@ static int verify_peer_ca_cb(int preverify_ok, X509_STORE_CTX *ctx)
 /* TLS peer raw public-key verification callback (WireGuard-style)       */
 /* ------------------------------------------------------------------ */
 
-static int verify_peer_rawkey_cb(int preverify_ok __attribute__((unused)),
-				 X509_STORE_CTX *ctx)
+static int verify_peer_rawkey_cb(int preverify_ok, X509_STORE_CTX *ctx)
 {
+	(void)preverify_ok;
 	/* We only care about the leaf certificate (depth 0) */
 	if (X509_STORE_CTX_get_error_depth(ctx) != 0)
 		return 1;
