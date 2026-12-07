@@ -18,7 +18,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/socket.h>
+#include "compat.h"
 
 #include "proto.h" /* MAX_PKT_SIZE */
 

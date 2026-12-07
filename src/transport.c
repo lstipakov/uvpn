@@ -19,14 +19,14 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include "compat.h"
+#ifndef _WIN32
 #include <fcntl.h>
-#include <netinet/in.h>
 #include <netinet/tcp.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include <sys/socket.h>
 
 #include "log.h"
 #include "platform.h"

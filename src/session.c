@@ -8,9 +8,8 @@
 
 #define _GNU_SOURCE
 
-#include <arpa/inet.h>
+#include "compat.h"
 #include <errno.h>
-#include <netdb.h>
 #ifdef UVPN_TRACE
 #include <stdarg.h>
 #endif
@@ -18,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/rand.h>
