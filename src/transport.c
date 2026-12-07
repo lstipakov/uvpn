@@ -331,6 +331,11 @@ bool conn_want_write(const struct conn *c)
 	return c->tcp && (c->state == CONN_CONNECTING || c->want_write);
 }
 
+bool conn_tcp_supported(void)
+{
+	return true;
+}
+
 void conn_free(struct conn *c)
 {
 	if (!c)

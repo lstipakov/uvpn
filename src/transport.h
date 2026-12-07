@@ -104,4 +104,7 @@ bool conn_want_write(const struct conn *c);
 /* Release a conn: close the fd if owned and free the TX queue. */
 void conn_free(struct conn *c);
 
+/* Can this platform carry sessions over TCP?  (Not on Windows yet.) */
+bool conn_tcp_supported(void);
+
 #endif /* UVPN_TRANSPORT_H */

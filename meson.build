@@ -47,7 +47,6 @@ uvpn_sources = [
     'src/crypto.c',
     'src/rawkey.c',
     'src/session.c',
-    'src/transport.c',
     'src/log.c',
 ]
 
@@ -56,9 +55,14 @@ if get_option('trace')
     uvpn_c_args += '-DUVPN_TRACE'
 endif
 
-# Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls.
+# Windows: libdco drives ovpn-dco-win; src/compat.h covers the POSIX calls,
+# src/win.c the event loop's helpers, and src/transport_win.c stands in for
+# the TCP transport, which ovpn-dco-win cannot carry yet.
 platform_deps = []
-if host_machine.system() == 'windows'
+if host_machine.system() != 'windows'
+    uvpn_sources += ['src/transport.c']
+else
+    uvpn_sources += ['src/transport_win.c', 'src/win.c']
     cc = meson.get_compiler('c')
     if cc.get_id() != 'msvc'
         error('Windows builds use MSVC (run meson with --vsenv)')

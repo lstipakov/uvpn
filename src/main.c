@@ -21,14 +21,14 @@
 
 #define _GNU_SOURCE
 
-#include "compat.h"
+#include "compat.h" /* socket headers; POSIX names on Windows */
 #ifndef _WIN32
 #include <fcntl.h>
 #include <net/if.h>
 #include <poll.h>
-#include <signal.h>
 #endif
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +46,7 @@
 #include "session.h"
 #include "tls_wrap.h"
 #include "transport.h"
+#include "win.h" /* empty except on Windows */
 #include "version.h" /* UVPN_GIT, generated at build time */
 
 #ifndef UVPN_VERSION
@@ -96,12 +97,17 @@ static char g_auth_pass[AUTH_PASS_MAX];
 
 static void on_signal(int sig)
 {
-	if (sig == SIGHUP)
+#ifdef SIGHUP /* not on Windows */
+	if (sig == SIGHUP) {
 		g_reload = 1; /* re-read config, diff, apply the delta */
-	else
-		g_stop = 1;
+		return;
+	}
+#endif
+	g_stop = 1;
 	/* SIGHUP/SIGINT interrupt poll() with EINTR, so the loop notices the
 	 * flag on its next iteration without any extra wakeup machinery.
+	 * (On Windows the handler runs on its own thread; the loop notices
+	 * within its one-second tick.)
 	 */
 }
 
@@ -392,6 +398,10 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 							    UVPN_PROTO_UDP;
 	snprintf(rs->label, sizeof(rs->label),
 		 strchr(rs->host, ':') ? "[%s]:%d" : "%s:%d", rs->host, rs->port);
+	if (rs->proto == UVPN_PROTO_TCP && !conn_tcp_supported()) {
+		plogmsg(rs->label, "TCP is not supported on this platform\n");
+		return -1;
+	}
 	rs->slot = -1;
 	rs->backoff = BACKOFF_INITIAL;
 	rs->udp_sock = NULL;
@@ -1505,6 +1515,46 @@ static void reap_dead_conns(struct app_ctx *ctx)
 /* Main                                                                 */
 /* ------------------------------------------------------------------ */
 
+#ifdef _WIN32
+void uvpn_submit_cr_response(const char *text);
+
+/*
+ * The waiting and I/O of one event-loop iteration on Windows, in place of
+ * the poll() block in uvpn_run().  libdco's event handle covers the driver's
+ * events and every UDP socket (there is no TCP on Windows yet), so it is
+ * the one thing to wait on, with the same one-second tick.  The crtext
+ * self-pipe cannot be waited on, so it is read every tick; while a
+ * challenge is pending, a thread feeds it the lines typed on stdin.
+ */
+static int loop_wait_win(struct app_ctx *ctx)
+{
+	DWORD w = WaitForSingleObject(ldco_get_wait_handle(ctx->dco), 1000);
+
+	if (w == WAIT_FAILED) {
+		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
+		return -1;
+	}
+	if (w == WAIT_OBJECT_0)
+		ldco_process_events(ctx->dco);
+
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
+			win_stdin_lines(uvpn_submit_cr_response);
+
+	if (g_crresp_pipe[0] >= 0) {
+		char text[512];
+		ssize_t r = win_pipe_read(g_crresp_pipe[0], text,
+					  sizeof(text) - 1);
+
+		if (r > 0) {
+			text[r] = '\0';
+			deliver_cr_response(ctx, text);
+		}
+	}
+	return 0;
+}
+#endif
+
 static int uvpn_run(int argc, char **argv)
 {
 	struct args a;
@@ -1555,7 +1605,9 @@ static int uvpn_run(int argc, char **argv)
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+#ifdef SIGHUP /* not on Windows */
 	signal(SIGHUP, on_signal); /* re-read config + apply topology delta */
+#endif
 
 	if (auth_creds_load(a.auth_user_pass_file, a.auth_user_pass_inline,
 			    g_auth_user, g_auth_pass) < 0)
@@ -1581,6 +1633,10 @@ static int uvpn_run(int argc, char **argv)
 	ctx.tcp_listen_fd = -1;
 	/* This instance's listener transport (the global --proto, default UDP) */
 	ctx.proto = a.proto != UVPN_PROTO_UNSET ? a.proto : UVPN_PROTO_UDP;
+	if (ctx.proto == UVPN_PROTO_TCP && !conn_tcp_supported()) {
+		logmsg("uvpn: TCP is not supported on this platform\n");
+		return 1;
+	}
 	/* Load the global tls-crypt key (both directional variants).  It is
 	 * the default for bare remotes and inbound responders; <connection>
 	 * blocks may override it per remote.  Loaded here (before the remote
@@ -1651,6 +1707,21 @@ static int uvpn_run(int argc, char **argv)
 		.socket_created = on_socket_created,
 	};
 
+#ifdef _WIN32
+	/* Windows: ldco_new() creates nothing.  It opens an existing
+	 * ovpn-dco adapter: the one --dev names (friendly name or GUID), or
+	 * else the first one no other process holds.
+	 */
+	ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+	if (!ctx.dco) {
+		logmsg("uvpn: cannot open %s: %s\n",
+		       a.dev ? a.dev : "an ovpn-dco adapter",
+		       errno == EBUSY ? "in use" : strerror(errno));
+		return 1;
+	}
+	a.dev = ldco_get_ifname(ctx.dco);
+	logmsg("uvpn: using adapter \"%s\"\n", a.dev);
+#else
 	/* Create the ovpn interface in multi-peer mode */
 	if (a.dev) {
 		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
@@ -1696,6 +1767,7 @@ static int uvpn_run(int argc, char **argv)
 			strerror(errno));
 		return 1;
 	}
+#endif /* _WIN32 */
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
 	 * different socket types, so exactly one of udp_sock / tcp_listen_fd is
@@ -1758,8 +1830,10 @@ static int uvpn_run(int argc, char **argv)
 	 * disturbing the others.  pfd_conn[] maps a poll slot to a session
 	 * slot (TCP conn).
 	 */
+#ifndef _WIN32
 	struct pollfd fds[2 + MAX_SESSIONS + 2];
 	int pfd_conn[2 + MAX_SESSIONS + 2];
+#endif
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
 
@@ -1769,6 +1843,10 @@ static int uvpn_run(int argc, char **argv)
 			apply_reload(&ctx, argc, argv);
 		}
 
+#ifdef _WIN32
+		if (loop_wait_win(&ctx) < 0)
+			break;
+#else
 		int nfds = 0;
 
 		/* fds[0]: the TCP acceptor (TCP mode; poll ignores -1) */
@@ -1887,6 +1965,7 @@ static int uvpn_run(int argc, char **argv)
 					deliver_cr_response(&ctx, line);
 			}
 		}
+#endif /* _WIN32 */
 
 		/* Per-second housekeeping */
 		time_t now = now_secs();
@@ -2021,6 +2100,10 @@ err_dco:
  */
 int uvpn_main(int argc, char **argv)
 {
+#ifdef _WIN32
+	if (win_sockets_init() < 0)
+		return 1;
+#endif
 	OPENSSL_cleanse(g_auth_user, sizeof(g_auth_user));
 	OPENSSL_cleanse(g_auth_pass, sizeof(g_auth_pass));
 
