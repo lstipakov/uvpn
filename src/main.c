@@ -2376,6 +2376,13 @@ static int uvpn_run(int argc, char **argv)
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
+#ifdef _WIN32
+	/* the adapter outlives the process, unlike an ovpn interface */
+	if (a.local_vpn4)
+		platform->addr_del(a.dev, a.local_vpn4, 32);
+	if (a.local_vpn6)
+		platform->addr_del(a.dev, a.local_vpn6, 128);
+#endif
 
 	if (g_crresp_pipe[0] >= 0)
 		close(g_crresp_pipe[0]);
