@@ -69,6 +69,8 @@ device carries every session, mesh peer and pulled server alike.
 | `src/crypto.c/.h` | data-key split of the exported key material (AES-256-GCM keys + nonce tails) |
 | `src/rawkey.c/.h` | WireGuard-style raw Ed25519 authentication (in-memory self-signed certs) |
 | `src/platform.c/.h` | `struct platform_ops`: tun/route/DNS effects, shelled to `ip(8)` by default, delegated to an embedder in managed-tun mode |
+| `src/platform_win.c/.h` | Windows: the default `platform_ops` effects on the ovpn-dco adapter through the IP Helper API |
+| `src/win.c/.h`, `src/compat.h` | Windows: the event loop's helpers, and the POSIX calls the rest of uvpn uses |
 | `src/proto.h` | opcodes and packet-header helpers |
 | `src/log.c/.h` | timestamped stderr logger; `plogmsg(peer, ...)` prefixes the remote |
 
@@ -213,10 +215,11 @@ libdco adds and removes the protocol's 2-byte length prefix and keeps one ordere
 send queue per connection, shared by control and data packets; a connection
 that fails is reported through `socket_closed`, and uvpn tears its session
 down after the event pass. Keeping the transport behind libdco's API is what
-lets a backend whose data plane owns the sockets itself (such as a Windows
-driver) be added without touching uvpn. Managed-tun mode (`--tun-fd`, for
-Android embedding) forces the userspace backend and points it at the
-embedder's fd.
+lets a backend whose data plane owns the sockets itself be added without
+touching uvpn: on Windows, ovpn-dco-win sends and receives from kernel mode,
+and libdco carries the control packets over its device handle. Managed-tun
+mode (`--tun-fd`, for Android embedding) forces the userspace backend and
+points it at the embedder's fd.
 
 ## Session lifecycle
 
@@ -608,9 +611,12 @@ All system-level effects go through `struct platform_ops` (`platform.h`): link
 up, address add/del, route add/del (with an optional next-hop gateway and source
 hint), DNS, redirect-gateway, a `configured` one-shot, a periodic `stats`
 callback, and a `socket_created` hook. The default implementation shells out to
-`ip(8)`. Managed-tun mode (`--tun-fd`, selected by an Android-style embedder)
-swaps in an implementation that reports configuration via log lines instead of
-touching the host, and forces the udco backend over the embedder's fd.
+`ip(8)`; on Windows (`platform_win.c`) it uses the IP Helper API on the
+ovpn-dco adapter libdco opened, and clears what a previous run left on the
+adapter the first time it touches it. Managed-tun mode (`--tun-fd`,
+selected by an Android-style embedder) swaps in an implementation that
+reports configuration via log lines instead of touching the host, and forces
+the udco backend over the embedder's fd.
 
 An embedder's tun (Android's `VpnService`) carries one address per family and
 cannot source packets per route, so uvpn fixes which: the static `ifconfig` /
