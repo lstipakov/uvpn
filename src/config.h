@@ -155,6 +155,14 @@ struct args {
 	 * requires --pull; from a config file it is ignored with a warning)
 	 */
 	bool auth_user_pass_cli;
+#ifdef _WIN32
+	/* Run by a privileged helper (docs/PRIVSEP.md): uvpn's end of the
+	 * channel, and the ovpn-dco-win device the helper opened; both
+	 * inherited HANDLEs, NULL when not given
+	 */
+	void *helper;
+	void *dco_handle;
+#endif
 };
 
 /*
