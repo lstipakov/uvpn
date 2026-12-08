@@ -15,8 +15,9 @@
 uvpn is a minimal, mesh-capable OpenVPN-compatible VPN daemon. It runs the
 control channel (TLS handshake, key exchange, renegotiation) in userspace and
 hands the data channel to [libdco](https://github.com/clavenza/libdco): the
-Linux `ovpn` kernel module where available, or libdco's userspace data plane
-elsewhere.
+Linux `ovpn` kernel module where available, the
+[ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver on Windows, or
+libdco's userspace data plane elsewhere.
 
 ## Features
 
@@ -37,6 +38,8 @@ elsewhere.
   fingerprints, raw Ed25519 keys, tls-crypt, username/password with
   auth-token renewal, and deferred (web / challenge-response) authentication.
 - Pushed addresses and routes, per-family `redirect-gateway`.
+- **Windows**: runs natively over the ovpn-dco-win driver, over UDP (see
+  [Windows](#windows)).
 - Managed-tun mode (`tun-fd`) for embedders that create the tun device
   themselves, such as Android.
 - **Post-quantum key exchange only**: TLS 1.3 with the hybrid ML-KEM groups
@@ -112,13 +115,39 @@ prints the full option list.
 Set `LIBDCO_BACKEND=userspace` to run the data plane in userspace instead of
 the kernel module.
 
+## Windows
+
+uvpn builds with MSVC (only) and runs over the
+[ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver. It needs a
+driver with the multisocket ioctls, which are not in a released driver yet.
+
+Build libdco and uvpn with meson from a Developer Command Prompt (or pass
+`--vsenv`), with OpenSSL 3.5 or later for Windows, e.g. from vcpkg
+(`openssl:x64-windows`), and pkg-config pointed at libdco and OpenSSL:
+
+```sh
+meson setup build --vsenv
+ninja -C build
+```
+
+Run `uvpn.exe --config node.conf` from an elevated prompt. uvpn does not
+create an adapter: it opens an existing ovpn-dco adapter, the one `dev`
+names (friendly name or GUID) or, without `dev`, the first one no other
+process is using, so leave `dev uvpn0` out of a config written for Linux.
+Addresses, routes and DNS servers are set on the adapter through the IP
+Helper API, and cleared when it is next opened. Ctrl+C stops uvpn.
+
+Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
+the userspace backend.
+
 ## Testing
 
 `test/` holds 24 end-to-end tests that run unprivileged in user and network
 namespaces; `bash test/run-all.sh` runs each on both data-plane backends. The
 interop tests need an OpenVPN-compatible reference binary, release 2.7.0 or
 later. Kernel-backend runs need an `ovpn` module that accepts
-namespace-local `CAP_NET_ADMIN`.
+namespace-local `CAP_NET_ADMIN`. The suite runs on Linux only; Windows has
+been tested by hand, in a mesh of Windows and Linux nodes.
 
 ## Documentation
 
