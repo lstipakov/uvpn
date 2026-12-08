@@ -282,6 +282,8 @@ struct app_ctx {
 	struct tls_wrap_key initiator_key, responder_key;
 	/* the top has a tls-crypt key: inbound peers can be answered */
 	bool responder_ok;
+	/* peers of the config that cannot be used (left out at start) */
+	bool peer_bad[MAX_PEERS];
 
 	/* Per-poll traffic accumulator: zeroed before each stats poll, then
 	 * summed across the active peers by on_peer_stats()
@@ -510,9 +512,11 @@ static const char *peer_key(const struct args *a, const struct peer_cfg *pe,
 }
 
 /* Tell the GUI about the peers of @a it has not heard of, in order, and
- * that those @a no longer has are gone: at start, and after a reload
+ * that those @a no longer has are gone: at start, and after a reload.
+ * @bad, if given, marks the peers left out: down, with no retry.
  */
-static void announce_peers(struct app_ctx *ctx, const struct args *a)
+static void announce_peers(struct app_ctx *ctx, const struct args *a,
+			   const bool *bad)
 {
 	bool seen[MAX_PEERS] = { false };
 
@@ -550,7 +554,10 @@ static void announce_peers(struct app_ctx *ctx, const struct args *a)
 			if (ctx->remotes[k].used &&
 			    !strcmp(ctx->remotes[k].group, name))
 				r = k;
-		if (r >= 0)
+		if (bad && bad[p])
+			note_peer(name, pe->pull, "down", NULL, NULL, NULL,
+				  -1);
+		else if (r >= 0)
 			note_peer(name, pe->pull, "connecting",
 				  &ctx->remotes[r], NULL, NULL, 0);
 		else
@@ -1223,7 +1230,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	}
 
 	failover_kick(ctx);
-	announce_peers(ctx, &na);
+	announce_peers(ctx, &na, NULL);
 
 	/* Reconcile the inbound mesh trust set (add/revoke peers). */
 	reload_trust(ctx, &na);
@@ -1963,32 +1970,51 @@ static int uvpn_run(int argc, char **argv)
 	 * literal, "host:port" otherwise.
 	 */
 	ctx.remote_count = 0;
+	int good = 0;
+
 	for (int p = 0; p < a.peer_count; p++) {
-		int usable = 0;
+		const struct peer_cfg *pe = &a.peers[p];
+		int usable = 0, first = ctx.remote_count;
+		bool bad = false;
 
-		for (int j = 0; j < a.peers[p].remote_count; j++) {
+		for (int j = 0; j < pe->remote_count && !bad; j++) {
 			struct remote_slot *rs = &ctx.remotes[ctx.remote_count];
-			int ret = setup_remote(&ctx, rs, &a.peers[p],
-					       &a.peers[p].remotes[j]);
+			int ret = setup_remote(&ctx, rs, pe, &pe->remotes[j]);
 
-			if (ret < 0)
-				return 1;
-			if (ret > 0) { /* unusable here: left out */
+			if (ret != 0) { /* left out: unusable, or bad */
 				remote_free_creds(rs);
 				memset(rs, 0, sizeof(*rs));
+				bad = ret < 0;
 				continue;
 			}
 			rs->used = true;
 			ctx.remote_count++;
 			usable++;
 		}
-		if (a.peers[p].remote_count && !usable) {
+		if (!bad && pe->remote_count && !usable) {
 			logmsg("uvpn: %s: none of its remotes can be used\n",
-			       a.peers[p].name ? a.peers[p].name : "peer");
-			return 1;
+			       pe->name ? pe->name : "peer");
+			bad = true;
 		}
-		if (usable && a.peers[p].remote_random)
+		/* One peer that cannot be used does not stop the others */
+		if (bad) {
+			for (int i = first; i < ctx.remote_count; i++) {
+				remote_free_creds(&ctx.remotes[i]);
+				memset(&ctx.remotes[i], 0, sizeof(ctx.remotes[i]));
+			}
+			ctx.remote_count = first;
+			ctx.peer_bad[p] = true;
+			logmsg("uvpn: %s: left out\n",
+			       pe->name ? pe->name : "peer");
+			continue;
+		}
+		good++;
+		if (usable && pe->remote_random)
 			shuffle_group(&ctx, ctx.remotes[ctx.remote_count - 1].group);
+	}
+	if (a.peer_count && !good) { /* none at all: it only answers */
+		logmsg("uvpn: no peer can be used\n");
+		return 1;
 	}
 	/* every remote now holds its own copy of its credentials */
 	config_wipe_inline_creds(&a);
@@ -2121,7 +2147,7 @@ static int uvpn_run(int argc, char **argv)
 
 	/* Each peer starts with its first remote */
 	failover_kick(&ctx);
-	announce_peers(&ctx, &a);
+	announce_peers(&ctx, &a, ctx.peer_bad);
 
 	/* Self-pipe for off-band crtext responses from uvpn_submit_cr_response */
 	if (pipe2(g_crresp_pipe, O_NONBLOCK | O_CLOEXEC) < 0)

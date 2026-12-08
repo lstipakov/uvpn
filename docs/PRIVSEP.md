@@ -306,7 +306,7 @@ vpn6=fd00::1
 | `remote`, `proto` | the `remote` entry in use, as written in the profile (`host:port`), and `udp` or `tcp`; absent in `waiting` |
 | `addr` | the address `remote` resolved to, once known |
 | `vpn4`, `vpn6` | the peer's VPN addresses, in `up`; absent when it has none |
-| `retry` | in `down`: seconds until the next attempt, which uses `remote` |
+| `retry` | in `down`: seconds until the next attempt, which uses `remote`; absent for a peer that cannot be used |
 
 The states:
 
@@ -314,7 +314,10 @@ The states:
   entry sends a new `connecting` with the new `remote`.
 - **`up`**: the session is established.
 - **`down`**: the session failed or was lost, and every entry has been
-  tried; uvpn tries again in `retry` seconds.
+  tried; uvpn tries again in `retry` seconds. Without `retry` (and
+  `remote`), the peer cannot be used: its settings are wrong, or none of
+  its remotes work on this platform. uvpn logs why, leaves it out and
+  runs the others; it starts only if at least one peer can be used.
 - **`waiting`**: a mesh peer without a `remote`; uvpn waits for it to
   connect.
 - **`removed`**: the peer is no longer in the profile, after a reload.

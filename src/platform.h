@@ -72,7 +72,10 @@ struct peer_status {
 	const char *proto;
 	const struct sockaddr *addr; /* what it resolved to; NULL if unknown */
 	const char *vpn4, *vpn6; /* in "up": its VPN addresses, or NULL */
-	int retry; /* in "down": seconds to the next attempt */
+	/* in "down": seconds to the next attempt; -1 for a peer that
+	 * cannot be used, left out at start
+	 */
+	int retry;
 };
 
 struct platform_ops {

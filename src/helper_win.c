@@ -461,7 +461,7 @@ static void h_peer_state(const struct peer_status *p)
 		m_add("vpn4", "%s", p->vpn4);
 	if (p->vpn6)
 		m_add("vpn6", "%s", p->vpn6);
-	if (!strcmp(p->state, "down"))
+	if (!strcmp(p->state, "down") && p->retry >= 0)
 		m_add("retry", "%d", p->retry);
 	m_send();
 }

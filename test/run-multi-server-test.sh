@@ -30,6 +30,8 @@
 #      tunnel; the S2 session recovers via keepalive timeout +
 #      reconnect, and its pushed address is cleanly re-installed
 #      (removed at teardown, added back on reconnect — no duplicates)
+#   5. a third <peer> that cannot be set up (its tls-crypt key file is
+#      missing) is left out, without stopping the other two
 #
 # Runs UNPRIVILEGED, like the other tests (unshare -r -m -n).
 #
@@ -278,6 +280,16 @@ cert $CERTS_DIR/nodeA.crt
 key $CERTS_DIR/nodeA.key
 peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")
 </peer>
+
+<peer>
+name broken
+client
+remote 192.0.2.1 $VPN_PORT
+tls-crypt /nonexistent/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")
+</peer>
 EOF
     ip netns exec "$CLI_NS" "$UVPN" --config "$CLI_CONF" >>"$CLI_LOG" 2>&1 &
     CLI_PID=$!
@@ -332,6 +344,12 @@ push_checks() {
         return 1
     fi
     echo "[multi-srv] Both servers pushed peer-id 0 — demuxed by rx-id + socket on one device."
+
+    if ! grep -q "uvpn: broken: left out" "$CLI_LOG"; then
+        echo "[multi-srv] ERROR: the broken <peer> was not left out"
+        return 1
+    fi
+    echo "[multi-srv] The broken <peer> was left out; S1 and S2 are up regardless."
 
     # No per-remote devices: everything lives on tun0
     if ip -n "$CLI_NS" link show tun0p0 >/dev/null 2>&1 \
