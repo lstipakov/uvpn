@@ -34,8 +34,11 @@
 #include "session.h"
 #include "transport.h"
 
-/* The only key-exchange groups accepted: TLS 1.3 hybrid ML-KEM */
-#define TLS_PQ_GROUPS "X25519MLKEM768:SecP384r1MLKEM1024"
+/* The key-exchange groups accepted: TLS 1.3 hybrid ML-KEM, then (TEMPORARY,
+ * for servers without ML-KEM) plain X25519.  TLS 1.3 authenticates the
+ * negotiation, so a server with ML-KEM still ends up on ML-KEM.
+ */
+#define TLS_PQ_GROUPS "X25519MLKEM768:SecP384r1MLKEM1024:X25519"
 
 /* Index used to attach the session pointer to the SSL_CTX */
 static int g_ssl_ctx_idx = -1;
@@ -2494,6 +2497,9 @@ static void drive_state_machine(struct session *sess)
 				sess->state = SESS_ERROR;
 				return;
 			}
+			if (!strcasecmp(tls_group_name(sess->ssl), "x25519"))
+				logmsg("uvpn: WARNING: %s: key exchange X25519, no post-quantum protection\n",
+				       sess->peer_name);
 
 			if (sess->cfg.is_initiator) {
 				/* The initiator writes key material first */
