@@ -24,7 +24,7 @@
 /* Forward declarations */
 typedef struct ldco_context ldco_context_t;
 typedef struct ldco_socket ldco_socket_t;
-struct peer_id; /* config.h: a trusted raw-key peer (name + pubkey) */
+struct peer_cfg; /* config.h: a peer; the mesh ones carry a pubkey */
 struct conn; /* transport.h: a session's UDP/TCP link */
 struct session;
 
@@ -85,7 +85,7 @@ struct session_cfg {
 	 */
 	const char *privkey_b64;
 	const char *pubkey_b64;
-	const struct peer_id *peers;
+	const struct peer_cfg *peers;
 	int peer_count;
 
 	/* auth-user-pass credentials announced in key_method_2 (pull mode);

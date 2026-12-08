@@ -9,7 +9,7 @@
 #
 #   [uvpn-ms1] openvpn --server 10.95.0.0/24   transport 192.168.95.1
 #   [uvpn-ms2] openvpn --server 10.94.0.0/24   transport 192.168.94.1
-#   [uvpn-msc] uvpn --pull, remotes: S1 S2
+#   [uvpn-msc] uvpn, a <peer> block for each server
 #
 # Both servers assign their first client peer-id 0 and stamp it on the
 # data packets they send.  Both sessions live on the ONE MP ovpn device
@@ -97,6 +97,7 @@ S2_RENEG=18
 S1_LOG="/tmp/uvpn-msrv-s1-$$.log"
 S2_LOG="/tmp/uvpn-msrv-s2-$$.log"
 CLI_LOG="/tmp/uvpn-msrv-cli-$$.log"
+CLI_CONF="/tmp/uvpn-msrv-cli-$$.conf"
 S1_PID=""
 S2_PID=""
 CLI_PID=""
@@ -127,7 +128,7 @@ cleanup() {
             cat "$f" 2>/dev/null || echo "  (empty)"
         done
     fi
-    rm -f "$S1_LOG" "$S2_LOG" "$CLI_LOG"
+    rm -f "$S1_LOG" "$S2_LOG" "$CLI_LOG" "$CLI_CONF"
     exit $rc
 }
 trap cleanup EXIT
@@ -248,22 +249,37 @@ start_servers() {
 }
 
 start_client() {
-    echo "[multi-srv] Starting uvpn (--pull, remotes: S1 S2)..."
-    ip netns exec "$CLI_NS" \
-        "$UVPN" \
-            --port      "$VPN_PORT" \
-            --dev       tun0 \
-            --remote    "$S1_TRANSPORT" "$VPN_PORT" \
-            --remote    "$S2_TRANSPORT" "$VPN_PORT" \
-            --tls-crypt "$CERTS_DIR/tc.key" \
-            --cert      "$CERTS_DIR/nodeA.crt" \
-            --key       "$CERTS_DIR/nodeA.key" \
-            --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
-            --peer-fingerprint "$(cat "$CERTS_DIR/nodeC.fp")" \
-            --pull \
-            --keepalive 2 10 \
-            --reneg-sec 0 \
-        >>"$CLI_LOG" 2>&1 &
+    echo "[multi-srv] Starting uvpn (two <peer> blocks: S1 S2)..."
+    # Each server is a peer of its own, with its own settings, so both are
+    # connected at once.  (Remotes listed together at the top would be
+    # alternatives for one server.)
+    cat >"$CLI_CONF" <<EOF
+dev tun0
+port $VPN_PORT
+keepalive 2 10
+reneg-sec 0
+
+<peer>
+name s1
+client
+remote $S1_TRANSPORT $VPN_PORT
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeB.fp")
+</peer>
+
+<peer>
+name s2
+client
+remote $S2_TRANSPORT $VPN_PORT
+tls-crypt $CERTS_DIR/tc.key
+cert $CERTS_DIR/nodeA.crt
+key $CERTS_DIR/nodeA.key
+peer-fingerprint $(cat "$CERTS_DIR/nodeC.fp")
+</peer>
+EOF
+    ip netns exec "$CLI_NS" "$UVPN" --config "$CLI_CONF" >>"$CLI_LOG" 2>&1 &
     CLI_PID=$!
     echo "[multi-srv] uvpn PID: $CLI_PID"
 }
