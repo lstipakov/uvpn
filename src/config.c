@@ -36,6 +36,10 @@
 
 #include "config.h"
 #include "log.h"
+#ifdef _WIN32
+#include <fcntl.h> /* _O_BINARY */
+#include "win.h"
+#endif
 
 #define MAX_CONFIG_DEPTH 5 /* nested "config" includes */
 #define MAX_LINE_TOKENS 8
@@ -141,6 +145,14 @@ void usage(const char *prog)
 		"server at the same time, give it a <peer> block with 'name',\n"
 		"'client', its remotes and its settings, inline or as 'config FILE'.\n"
 		"\n"
+#ifdef _WIN32
+		"Run by a privileged helper (docs/PRIVSEP.md; command line only,\n"
+		"each H an inherited handle's value in decimal):\n"
+		"  --helper H                  the channel to the helper\n"
+		"  --config-handle H           the config file, opened by it\n"
+		"  --dco-handle H              the ovpn-dco device, opened by it\n"
+		"\n"
+#endif
 		"One-shot:\n"
 		"  --genkey                    print a fresh Ed25519 keypair as\n"
 		"                              'privkey'/'pubkey' config directives\n"
@@ -304,6 +316,9 @@ static bool is_redirect_flag(const char *s)
 static int config_load_depth(const char *path, struct args *a, int depth);
 static int conn_item(struct conn_cfg *c, const char *what, const char *tag,
 		     const char *dir, char *val);
+#ifdef _WIN32
+static int config_load_handle(const char *s, struct args *a, int depth);
+#endif
 
 /*
  * Apply one option with its arguments.
@@ -456,6 +471,32 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return 1;
 		}
 		return 0;
+#ifdef _WIN32
+	} else if (!strcmp(opt, "config-handle") && depth == 0) {
+		/* the privileged helper's: see docs/PRIVSEP.md (command line
+		 * only, like the two below)
+		 */
+		NEED(1);
+		if (config_load_handle(rest[0], a, depth + 1) < 0)
+			return -1;
+		return 1;
+	} else if (!strcmp(opt, "helper") && depth == 0) {
+		NEED(1);
+		a->helper = win_handle_arg(rest[0]);
+		if (!a->helper) {
+			logmsg("uvpn: bad --helper %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
+	} else if (!strcmp(opt, "dco-handle") && depth == 0) {
+		NEED(1);
+		a->dco_handle = win_handle_arg(rest[0]);
+		if (!a->dco_handle) {
+			logmsg("uvpn: bad --dco-handle %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
+#endif
 	} else if (!strcmp(opt, "tun-fd")) {
 		/* Managed-tun mode: run the data plane over this externally
 		 * created and configured tun fd instead of creating/owning
@@ -1154,6 +1195,30 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 	return buf ? config_load_buf(buf, path, a, depth) : -1;
 }
 
+#ifdef _WIN32
+/*
+ * --config-handle H: the configuration file, opened for reading by the
+ * service that started uvpn, which cannot open it itself (see
+ * docs/PRIVSEP.md).  @s is the inherited handle's value, in decimal.
+ */
+static int config_load_handle(const char *s, struct args *a, int depth)
+{
+	HANDLE h = win_handle_arg(s);
+	int fd = h ? _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY) : -1;
+	FILE *fp = fd >= 0 ? _fdopen(fd, "rb") : NULL;
+
+	if (!fp) {
+		logmsg("config: bad --config-handle %s\n", s);
+		if (fd >= 0)
+			_close(fd);
+		return -1;
+	}
+	char *buf = config_read_fp(fp, "config-handle");
+
+	return buf ? config_load_buf(buf, "config-handle", a, depth) : -1;
+}
+#endif
+
 /* Parse the config text @buf, read from @path (named in messages) by
  * config_read_fp()
  */
@@ -1270,7 +1335,8 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 
 int config_load(const char *path, struct args *a)
 {
-	return config_load_depth(path, a, 0);
+	/* depth 1, as from --config: depth 0 is the command line's own */
+	return config_load_depth(path, a, 1);
 }
 
 /* ------------------------------------------------------------------ */
