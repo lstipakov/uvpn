@@ -1518,17 +1518,24 @@ static void reap_dead_conns(struct app_ctx *ctx)
 #ifdef _WIN32
 void uvpn_submit_cr_response(const char *text);
 
+/* option service: the Windows service's stop and reload events, or NULL */
+static HANDLE g_service_ev[2];
+
 /*
  * The waiting and I/O of one event-loop iteration on Windows, in place of
  * the poll() block in uvpn_run().  libdco's event handle covers the driver's
  * events and every UDP socket (there is no TCP on Windows yet), so it is
- * the one thing to wait on, with the same one-second tick.  The crtext
+ * the one thing to wait on, with the same one-second tick, along with the
+ * service's events when a Windows service runs uvpn.  The crtext
  * self-pipe cannot be waited on, so it is read every tick; while a
  * challenge is pending, a thread feeds it the lines typed on stdin.
  */
 static int loop_wait_win(struct app_ctx *ctx)
 {
-	DWORD w = WaitForSingleObject(ldco_get_wait_handle(ctx->dco), 1000);
+	HANDLE h[3] = { ldco_get_wait_handle(ctx->dco), g_service_ev[0],
+			g_service_ev[1] };
+	DWORD w = WaitForMultipleObjects(g_service_ev[0] ? 3 : 1, h, FALSE,
+					 1000);
 
 	if (w == WAIT_FAILED) {
 		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
@@ -1536,6 +1543,10 @@ static int loop_wait_win(struct app_ctx *ctx)
 	}
 	if (w == WAIT_OBJECT_0)
 		ldco_process_events(ctx->dco);
+	else if (w == WAIT_OBJECT_0 + 1)
+		g_stop = 1; /* the service stops us */
+	else if (w == WAIT_OBJECT_0 + 2)
+		g_reload = 1; /* the service's SIGHUP */
 
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
@@ -1577,6 +1588,11 @@ static int uvpn_run(int argc, char **argv)
 		usage(argv[0]);
 		return 1;
 	}
+#ifdef _WIN32
+	if (a.service_event && !g_service_ev[0] &&
+	    win_service_open(a.service_event, g_service_ev) < 0)
+		return 1;
+#endif
 
 	/* Raw-key mode: validate every key up front so an unparseable key is
 	 * a clear startup error, not a handshake that silently never

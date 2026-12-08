@@ -36,6 +36,15 @@ ssize_t win_pipe_read(int fd, void *buf, size_t len);
  */
 void win_stdin_lines(void (*deliver)(const char *line));
 
+/*
+ * Open the events a Windows service controls uvpn with (option service
+ * NAME): @ev[0] the event NAME, set to stop uvpn; @ev[1] the event
+ * NAME-reload, set to reload its config.  The service creates both first.
+ *
+ * @return  0, or -1 (logged)
+ */
+int win_service_open(const char *name, HANDLE ev[2]);
+
 #endif /* _WIN32 */
 
 #endif /* UVPN_WIN_H */

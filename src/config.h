@@ -124,6 +124,13 @@ struct args {
 	bool redirect_gw4;
 	bool redirect_gw6;
 	int tun_fd; /* >= 0: externally-owned tun fd (managed-tun mode) */
+#ifdef _WIN32
+	/* service EVENT: run by a Windows service, which stops uvpn by
+	 * setting the named event EVENT and reloads it (as SIGHUP does) by
+	 * setting EVENT-reload.  See win_service_open().
+	 */
+	const char *service_event;
+#endif
 	/* auth-user-pass: credentials file (two lines: user, pass) or the
 	 * inline <auth-user-pass> block (same two lines; a uvpn extension —
 	 * stock has no inline form).  Inline wins when both are set.

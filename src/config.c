@@ -365,6 +365,16 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return 1;
 		}
 		return 0;
+#ifdef _WIN32
+	} else if (!strcmp(opt, "service")) {
+		/* As OpenVPN's --service, run by a Windows service: see
+		 * struct args.  Its optional second argument is accepted and
+		 * ignored.
+		 */
+		NEED(1);
+		a->service_event = rest[0];
+		return nrest >= 2 ? 2 : 1;
+#endif
 	} else if (!strcmp(opt, "tun-fd")) {
 		/* Managed-tun mode: run the data plane over this externally
 		 * created and configured tun fd instead of creating/owning
