@@ -32,8 +32,13 @@
 # Set UVPN_SERVER_IPV6=1 to also enable --server-ipv6 on the server and
 # verify uvpn pulls and uses the assigned IPv6 address.
 #
+# Set UVPN_TLS_CRYPT_V2=1 to use tls-crypt-v2 instead of tls-crypt: the
+# server gets a fresh server key and uvpn a client key wrapped by it, as an
+# inline <tls-crypt-v2> block of its config file.
+#
 # Usage:  bash test/run-server-interop-test.sh
 #         UVPN_SERVER_IPV6=1 bash test/run-server-interop-test.sh
+#         UVPN_TLS_CRYPT_V2=1 bash test/run-server-interop-test.sh
 
 set -euo pipefail
 
@@ -92,6 +97,10 @@ CLI_VPN6=2001:db8:96::1000
 
 SRV_RENEG=15                    # server drives the soft resets
 
+TLS_CRYPT_V2="${UVPN_TLS_CRYPT_V2:-0}"
+V2_SRV_KEY="/tmp/uvpn-srvinterop-v2srv-$$.key"
+V2_CLI_KEY="/tmp/uvpn-srvinterop-v2cli-$$.key"
+
 SRV_LOG="/tmp/uvpn-srvinterop-srv-$$.log"
 CLI_LOG="/tmp/uvpn-srvinterop-cli-$$.log"
 CLI_CONF="/tmp/uvpn-srvinterop-cli-$$.conf"
@@ -123,7 +132,7 @@ cleanup() {
         echo "=== uvpn log ==="
         cat "$CLI_LOG" 2>/dev/null || echo "  (empty)"
     fi
-    rm -f "$SRV_LOG" "$CLI_LOG" "$CLI_CONF"
+    rm -f "$SRV_LOG" "$CLI_LOG" "$CLI_CONF" "$V2_SRV_KEY" "$V2_CLI_KEY"
     exit $rc
 }
 trap cleanup EXIT
@@ -196,8 +205,15 @@ setup_namespaces() {
 # ------------------------------------------------------------------ #
 
 start_server() {
-    local v6=()
+    local v6=() tc=(--tls-crypt "$CERTS_DIR/tc.key")
     [ "$SERVER_IPV6" = 1 ] && v6=(--server-ipv6 "$VPN6_NET")
+    if [ "$TLS_CRYPT_V2" = 1 ]; then
+        "$OPENVPN_BIN" --genkey tls-crypt-v2-server "$V2_SRV_KEY" >/dev/null
+        "$OPENVPN_BIN" --tls-crypt-v2 "$V2_SRV_KEY" \
+            --genkey tls-crypt-v2-client "$V2_CLI_KEY" >/dev/null
+        tc=(--tls-crypt-v2 "$V2_SRV_KEY")
+        echo "[srv-interop] Using tls-crypt-v2 (fresh server and client keys)."
+    fi
     echo "[srv-interop] Starting openvpn --server (reneg-sec $SRV_RENEG${SERVER_IPV6:+, server-ipv6=$SERVER_IPV6})..."
     ip netns exec "$SRV_NS" "$OPENVPN_BIN" \
         --dev tun0 --dev-type tun \
@@ -209,7 +225,7 @@ start_server() {
         --cert "$CERTS_DIR/nodeB.crt" \
         --key  "$CERTS_DIR/nodeB.key" \
         --peer-fingerprint "$(sed 's/^SHA256://' "$CERTS_DIR/nodeA.fp")" \
-        --tls-crypt "$CERTS_DIR/tc.key" \
+        "${tc[@]}" \
         --data-ciphers AES-256-GCM \
         --keepalive 2 10 \
         --reneg-sec "$SRV_RENEG" \
@@ -225,14 +241,22 @@ start_client() {
     # Enable pull through the config file's "client" directive (the stock
     # OpenVPN spelling) rather than --pull, to exercise that alias against
     # a real --server.  Everything else still comes from the command line.
+    local tc=(--tls-crypt "$CERTS_DIR/tc.key")
+
     echo "client" > "$CLI_CONF"
+    if [ "$TLS_CRYPT_V2" = 1 ]; then
+        # inline, as in a profile a server hands out
+        { echo "<tls-crypt-v2>"; cat "$V2_CLI_KEY"; echo "</tls-crypt-v2>"; } \
+            >> "$CLI_CONF"
+        tc=()
+    fi
     ip netns exec "$CLI_NS" \
         "$UVPN" \
             --config    "$CLI_CONF" \
             --port      "$VPN_PORT" \
             --dev       tun0 \
             --remote    "$SRV_TRANSPORT" "$VPN_PORT" \
-            --tls-crypt "$CERTS_DIR/tc.key" \
+            "${tc[@]}" \
             --cert      "$CERTS_DIR/nodeA.crt" \
             --key       "$CERTS_DIR/nodeA.key" \
             --peer-fingerprint "$(cat "$CERTS_DIR/nodeB.fp")" \
@@ -290,6 +314,8 @@ push_checks() {
         echo "[srv-interop] ERROR: server never reported the connection"
         return 1
     fi
+    # In tls-crypt-v2 mode the server holds only the v2 server key, so the
+    # connection above can only have come up through P_CONTROL_HARD_RESET_CLIENT_V3.
     if [ "$SERVER_IPV6" = 1 ]; then
         if ! grep -q "pull: connected: local IP $CLI_VPN6/64, remote IP $SRV_VPN6, peer-id 0" "$CLI_LOG"; then
             echo "[srv-interop] ERROR: uvpn did not apply the pushed IPv6 ifconfig"

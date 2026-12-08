@@ -388,7 +388,8 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 			const struct conn_creds *cc)
 {
 	const struct args *a = ctx->args;
-	bool have_global_tc = a->tls_crypt_file || a->tls_crypt_inline;
+	bool have_global_tc = a->tls_crypt_file || a->tls_crypt_inline ||
+			      a->tls_crypt_v2_file || a->tls_crypt_v2_inline;
 
 	rs->host = cc->host;
 	rs->port = cc->port ? cc->port : a->port;
@@ -1658,9 +1659,19 @@ static int uvpn_run(int argc, char **argv)
 	 * blocks may override it per remote.  Loaded here (before the remote
 	 * table) so each remote can copy or fall back to it.
 	 */
-	bool have_global_tc = a.tls_crypt_file || a.tls_crypt_inline;
+	bool have_global_tc = a.tls_crypt_file || a.tls_crypt_inline ||
+			      a.tls_crypt_v2_file || a.tls_crypt_v2_inline;
 
-	if (have_global_tc) {
+	if (a.tls_crypt_v2_file || a.tls_crypt_v2_inline) {
+		if (tls_wrap_key_load_v2(a.tls_crypt_v2_inline ?
+						 a.tls_crypt_v2_inline :
+						 a.tls_crypt_v2_file,
+					 &ctx.initiator_key,
+					 &ctx.responder_key) < 0) {
+			logmsg("uvpn: failed to load tls-crypt-v2 key\n");
+			return 1;
+		}
+	} else if (have_global_tc) {
 		int kret = a.tls_crypt_inline ?
 				   tls_wrap_key_load_both_mem(a.tls_crypt_inline,
 							      &ctx.initiator_key,
