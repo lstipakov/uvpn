@@ -377,14 +377,17 @@ static int km2_write_buf(struct session *sess, uint8_t *buf)
 	 *                waiting for our PUSH_REQUEST; CC_EXIT_NOTIFY
 	 *                announces that we understand control-channel EXIT.
 	 *                When pulling, DROP NCP_P2P and add AUTH_PENDING_KW
-	 *                (16) -> 158: a --mode server that sees NCP_P2P
+	 *                (16) and DNS_OPTION_V2 (2048) -> 2206: a --mode
+	 *                server that sees NCP_P2P
 	 *                treats the peer as a point-to-point node ("will not
 	 *                negotiate ciphers with this server"), which mis-keys
 	 *                the data channel even though the control channel and
 	 *                PUSH succeed (observed against OpenVPN Access
 	 *                Server); without it we present as a normal pull
 	 *                client, and AUTH_PENDING_KW lets the server send
-	 *                "AUTH_PENDING,timeout N" for off-band MFA.
+	 *                "AUTH_PENDING,timeout N" for off-band MFA, and
+	 *                DNS_OPTION_V2 asks for "dns" rather than
+	 *                "dhcp-option" DNS settings.
 	 *   IV_ID        the peer-id the remote must stamp on data packets
 	 *                sent to us (our locally-chosen DCO peer id);
 	 *                uvpn extension, ignored by stock OpenVPN
@@ -398,7 +401,7 @@ static int km2_write_buf(struct session *sess, uint8_t *buf)
 	char peerinfo[320];
 	int pi = snprintf(peerinfo, sizeof(peerinfo),
 			  "IV_VER=2.7.0-micro\nIV_PLAT=linux\nIV_PROTO=%d\nIV_CIPHERS=AES-256-GCM:CHACHA20-POLY1305\nIV_ID=%u\n",
-			  pulling ? 158 : 174, sess->cfg.dco_peer_id);
+			  pulling ? 2206 : 174, sess->cfg.dco_peer_id);
 	if (pi < 0 || (size_t)pi >= sizeof(peerinfo))
 		return -1;
 	if (pulling) {
@@ -1297,6 +1300,41 @@ static void pull_add_route(struct session *sess, const char *dst, int prefix)
 	r->installed = false;
 }
 
+/* Use a pushed DNS server: "A", or "A:port" / "[A6]:port" */
+static void pull_add_dns(struct session *sess, const char *spec)
+{
+	char addr[INET6_ADDRSTRLEN + 8];
+	const char *port = NULL;
+	struct in_addr a4;
+	struct in6_addr a6;
+	char *c;
+
+	snprintf(addr, sizeof(addr), "%s", spec);
+	if (addr[0] == '[' && (c = strchr(addr, ']'))) {
+		*c = '\0';
+		if (c[1] == ':')
+			port = spec + (c - addr) + 2;
+		memmove(addr, addr + 1, strlen(addr + 1) + 1);
+	} else if ((c = strchr(addr, ':')) && !strchr(c + 1, ':')) {
+		*c = '\0';
+		port = spec + (c - addr) + 1;
+	}
+	if (inet_pton(AF_INET, addr, &a4) != 1 &&
+	    inet_pton(AF_INET6, addr, &a6) != 1) {
+		plogmsg(sess->peer_name,
+			"pull: ignoring unusable DNS server '%s'\n", spec);
+		return;
+	}
+	if (port && strcmp(port, "53"))
+		plogmsg(sess->peer_name,
+			"pull: DNS server '%s': port not supported, using 53\n",
+			spec);
+	if (sess->pushed_dns_count < MAX_PUSHED_DNS)
+		snprintf(sess->pushed_dns[sess->pushed_dns_count++],
+			 INET6_ADDRSTRLEN, "%.*s", INET6_ADDRSTRLEN - 1, addr);
+	platform->dns_add(addr);
+}
+
 static int apply_push_reply(struct session *sess, char *opts)
 {
 	char ip[64] = "", mask[64] = ""; /* IPv4 ifconfig */
@@ -1442,12 +1480,20 @@ static int apply_push_reply(struct session *sess, char *opts)
 			}
 		} else if (!strncmp(o, "dhcp-option DNS ", 16) ||
 			   !strncmp(o, "dhcp-option DNS6 ", 17)) {
-			const char *addr = o + (o[15] == ' ' ? 16 : 17);
+			pull_add_dns(sess, o + (o[15] == ' ' ? 16 : 17));
+		} else if (!strncmp(o, "dns server ", 11) &&
+			   strstr(o, " address ")) {
+			/* "dns server PRIO address A[:port] ..." (OpenVPN 2.7
+			 * --dns); the other dns server settings are ignored
+			 */
+			char list[256];
+			char *save = NULL;
 
-			if (sess->pushed_dns_count < MAX_PUSHED_DNS)
-				snprintf(sess->pushed_dns[sess->pushed_dns_count++],
-					 INET6_ADDRSTRLEN, "%s", addr);
-			platform->dns_add(addr);
+			snprintf(list, sizeof(list), "%s",
+				 strstr(o, " address ") + 9);
+			for (char *a = strtok_r(list, " ", &save); a;
+			     a = strtok_r(NULL, " ", &save))
+				pull_add_dns(sess, a);
 		} else if (!strncmp(o, "redirect-gateway", 16)) {
 			/* default redirects IPv4; the "!ipv4" flag disables
 			 * it and the "ipv6" flag additionally redirects IPv6
