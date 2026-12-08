@@ -159,7 +159,7 @@ The first request is always:
 ```
 op=hello
 id=1
-version=1
+version=2
 ```
 
 The helper replies with the same version and the interface it
@@ -168,7 +168,7 @@ provides for this session:
 ```
 id=1
 status=ok
-version=1
+version=2
 ifname=uvpn
 ifindex=12
 mtu=1500
@@ -221,6 +221,11 @@ the tunnel: each is required for a family that is on.
 A default route (`prefix=0`) is not allowed through `route-add`:
 `redirect-on` is the only way to take the default route.
 
+A server may push a route that covers its own address. The helper then
+keeps that address outside the tunnel with a host route, so the
+tunnel's own packets don't loop: it knows the address from
+`notice-peer` (see [What the helper enforces](#what-the-helper-enforces)).
+
 ### DNS
 
 | op | keys | does |
@@ -234,8 +239,10 @@ with NRPT rules.
 
 ### Notices
 
-uvpn tells the helper about state the GUI shows. The helper does not
-act on these; it only passes them on.
+uvpn tells the helper about state the GUI shows. The helper passes
+them on, and acts on one thing only: the server addresses in
+`notice-peer`, which it keeps outside the tunnel (see
+[Routes](#routes)).
 
 | op | keys |
 |---|---|
@@ -268,6 +275,67 @@ arrives for the same `name`, or when `timeout` runs out.
 `dns-set` and `redirect-on`. `notice-disconnected` follows its
 `dns-clear` and `redirect-off`, and precedes its `route-del` and
 `addr-del`. `notice-stats` comes every few seconds while data flows.
+
+### Peers
+
+A profile has one or more peers, each with its own session.
+The peer at the top of a standard OpenVPN profile is one; each
+`<peer>` block is another, either a server uvpn pulls from or a mesh
+node. A peer's `remote` lines are alternatives: uvpn uses one at a
+time and moves to the next when it fails. `notice-peer` tells the GUI
+the state of each peer, and is sent whenever that changes:
+
+```
+op=notice-peer
+id=7
+peer=lab
+kind=server
+state=up
+remote=lab2.example.com:443
+proto=tcp
+addr=198.51.100.7
+vpn4=10.8.0.1
+vpn6=fd00::1
+```
+
+| key | value |
+|---|---|
+| `peer` | the `<peer>`'s `name`; `profile` for the peer at the top of the profile, a name a `<peer>` may not take |
+| `kind` | `server` (a server uvpn pulls from) or `mesh` |
+| `state` | see below |
+| `remote`, `proto` | the `remote` entry in use, as written in the profile (`host:port`), and `udp` or `tcp`; absent in `waiting` |
+| `addr` | the address `remote` resolved to, once known |
+| `vpn4`, `vpn6` | the peer's VPN addresses, in `up`; absent when it has none |
+| `retry` | in `down`: seconds until the next attempt, which uses `remote` |
+
+The states:
+
+- **`connecting`**: uvpn is trying `remote`. Moving on to the next
+  entry sends a new `connecting` with the new `remote`.
+- **`up`**: the session is established.
+- **`down`**: the session failed or was lost, and every entry has been
+  tried; uvpn tries again in `retry` seconds.
+- **`waiting`**: a mesh peer without a `remote`; uvpn waits for it to
+  connect.
+- **`removed`**: the peer is no longer in the profile, after a reload.
+  The GUI drops it.
+
+At start uvpn sends one `notice-peer` for every peer in the profile, in
+the profile's order, so the GUI can show the full list before any of
+them connects.
+
+For a server, `notice-connected` and `notice-disconnected` stay as
+they are, but they and `notice-auth-pending` also carry
+`peer`, so the GUI can show the prompt next to the right peer. The
+`up` follows `notice-connected`, and `notice-disconnected` follows the
+change away from `up`.
+
+`notice-stats` without `peer` is the total. One `notice-stats` with
+`peer` follows for every peer that is `up`.
+
+The profile counts as connected while the `profile` peer is `up`. A
+profile without a top-level `remote` (mesh only) has no `profile` peer.
+It counts as connected while any peer is `up`.
 
 ### Events
 
@@ -316,6 +384,11 @@ uvpn is assumed to be compromised. The helper checks every request:
   compromised uvpn can do no more with it than a malicious server
   already can. A per-profile `allow-redirect` can be added later if
   wanted.
+- **Server addresses** from `notice-peer` (`addr`) are trusted the same
+  way, and only for host routes outside the tunnel: one for each
+  address that a route of this session covers, at most 64, whether or
+  not redirect is on. A server's own network, pushed as a route, would
+  otherwise take the tunnel's packets. The worst is the same leak.
 - **DNS**: at most 8 servers and 8 domains per `name`, 8 `name`s per
   session. Domains match `[A-Za-z0-9._-]+`. Servers are unicast
   addresses.
