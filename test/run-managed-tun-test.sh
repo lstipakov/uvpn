@@ -145,6 +145,7 @@ ip netns exec "$SRV_NS" "$OPENVPN_BIN" \
     --push "route 172.16.99.0 255.255.255.0" \
     --push "dhcp-option DNS 10.97.0.1" \
     --push "dns server 1 address 10.97.0.53 [fd00:97::53]:5353" \
+    --push "dns server 2 address 10.97.0.53" \
     --keepalive 2 10 \
     --disable-dco \
     --verb 3 \
@@ -213,11 +214,13 @@ ip netns exec "$CLI_NS" ip route add "$ROUTE" dev "$TUN_IF" src "$PLACEHOLDER_V4
 # server-pushed route, DNS and the one-shot configured signal
 grep -q "managed-tun: route-add $TUN_IF 172.16.99.0/24" "$CLI_LOG" \
     || { echo "[managed-tun] ERROR: pushed route not reported"; exit 1; }
-grep -q "managed-tun: dns-add 10.97.0.1" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: pushed DNS not reported"; exit 1; }
+# "dns server" pushed: the dhcp-option DNS server is ignored, as in stock
+# 2.6+, and a server pushed twice is reported once
+! grep -q "managed-tun: dns-add 10.97.0.1$" "$CLI_LOG" \
+    || { echo "[managed-tun] ERROR: dhcp-option DNS used despite 'dns server'"; exit 1; }
 for d in 10.97.0.53 fd00:97::53; do
-    grep -q "managed-tun: dns-add $d" "$CLI_LOG" \
-        || { echo "[managed-tun] ERROR: pushed dns server $d not reported"; exit 1; }
+    [ "$(grep -c "managed-tun: dns-add $d$" "$CLI_LOG")" = 1 ] \
+        || { echo "[managed-tun] ERROR: pushed dns server $d not reported once"; exit 1; }
 done
 [ "$(grep -c "managed-tun: configured" "$CLI_LOG")" = 1 ] \
     || { echo "[managed-tun] ERROR: configured signal missing or repeated"; exit 1; }

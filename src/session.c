@@ -1382,6 +1382,9 @@ static void pull_add_dns(struct session *sess, const char *spec)
 			"pull: ignoring unusable DNS server '%s'\n", spec);
 		return;
 	}
+	for (int i = 0; i < sess->pushed_dns_count; i++)
+		if (!strcmp(sess->pushed_dns[i], addr))
+			return; /* pushed twice */
 	if (port && strcmp(port, "53"))
 		plogmsg(sess->peer_name,
 			"pull: DNS server '%s': port not supported, using 53\n",
@@ -1401,10 +1404,25 @@ static int apply_push_reply(struct session *sess, char *opts)
 	bool got_peer_id = false;
 	bool got_ekm = false;
 	char *save = NULL;
+	/* With "dns server N address" pushed, the dhcp-option DNS servers are
+	 * ignored, as stock 2.6+ does: a server pushes both for older clients
+	 */
+	bool dns_addr = false;
+
+	for (const char *p = opts; (p = strstr(p, "dns server ")); p += 11) {
+		const char *end = strchr(p, ',');
+		const char *a = strstr(p, " address ");
+
+		if (a && (!end || a < end)) {
+			dns_addr = true;
+			break;
+		}
+	}
 
 	for (char *o = strtok_r(opts, ",", &save); o;
 	     o = strtok_r(NULL, ",", &save)) {
 		bool handled = true;
+		const char *why = " (unsupported — ignored)";
 
 		if (!strncmp(o, "ifconfig ", 9)) {
 			if (sscanf(o + 9, "%63s %63s", ip, mask) != 2)
@@ -1538,7 +1556,11 @@ static int apply_push_reply(struct session *sess, char *opts)
 			}
 		} else if (!strncmp(o, "dhcp-option DNS ", 16) ||
 			   !strncmp(o, "dhcp-option DNS6 ", 17)) {
-			pull_add_dns(sess, o + (o[15] == ' ' ? 16 : 17));
+			if (dns_addr) {
+				handled = false;
+				why = " (ignored: 'dns server' pushed too)";
+			} else
+				pull_add_dns(sess, o + (o[15] == ' ' ? 16 : 17));
 		} else if (!strncmp(o, "dns server ", 11) &&
 			   strstr(o, " resolve-domains ")) {
 			/* "dns server PRIO resolve-domains D ..." */
@@ -1600,7 +1622,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 				"pull: server pushed 'auth-token [redacted]'\n");
 		else
 			plogmsg(sess->peer_name, "pull: server pushed '%s'%s\n",
-				o, handled ? "" : " (unsupported — ignored)");
+				o, handled ? "" : why);
 	}
 
 	if (!got_peer_id || !got_ekm || (!ip[0] && !ip6[0])) {
