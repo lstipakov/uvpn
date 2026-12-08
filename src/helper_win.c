@@ -353,6 +353,8 @@ static void h_server_up(const struct server_config *c)
 
 	m_start("notice-connected");
 	m_add("name", "%s", c->name);
+	if (c->peer)
+		m_add("peer", "%s", c->peer);
 	m_add("remote", "%s", remote);
 	if (c->addr4)
 		m_add("addr4", "%s", c->addr4);
@@ -365,7 +367,7 @@ static void h_server_up(const struct server_config *c)
 	m_send();
 }
 
-static void h_server_down(const char *name)
+static void h_server_down(const char *name, const char *peer)
 {
 	for (int i = 0; i < MAX_DNS_NAMES; i++) {
 		if (dns_names[i][0] && !strcmp(dns_names[i], name)) {
@@ -382,6 +384,8 @@ static void h_server_down(const char *name)
 	}
 	m_start("notice-disconnected");
 	m_add("name", "%s", name);
+	if (peer)
+		m_add("peer", "%s", peer);
 	m_send();
 }
 
@@ -389,8 +393,8 @@ static void h_server_down(const char *name)
  * @extra as stock OpenVPN has it: "WEB_AUTH:<flags>:<url>",
  * "OPEN_URL:<url>" or "CR_TEXT:<flags>:<challenge>"
  */
-static void h_auth_pending(const char *peer, const char *extra,
-			   unsigned timeout_secs)
+static void h_auth_pending(const char *name, const char *peer,
+			   const char *extra, unsigned timeout_secs)
 {
 	const char *url = NULL, *challenge = NULL, *p;
 	bool echo = false;
@@ -408,11 +412,13 @@ static void h_auth_pending(const char *peer, const char *extra,
 	}
 	if (!url && !challenge) {
 		logmsg("uvpn: %s: unsupported off-band authentication: %s\n",
-		       peer, extra);
+		       name, extra);
 		return;
 	}
 	m_start("notice-auth-pending");
-	m_add("name", "%s", peer);
+	m_add("name", "%s", name);
+	if (peer)
+		m_add("peer", "%s", peer);
 	if (url) {
 		m_add("url", "%s", url);
 	} else {
@@ -427,6 +433,44 @@ static void h_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 		    uint64_t tx_pkts)
 {
 	m_start("notice-stats");
+	m_add("rx-bytes", "%llu", (unsigned long long)rx_bytes);
+	m_add("tx-bytes", "%llu", (unsigned long long)tx_bytes);
+	m_add("rx-packets", "%llu", (unsigned long long)rx_pkts);
+	m_add("tx-packets", "%llu", (unsigned long long)tx_pkts);
+	m_send();
+}
+
+static void h_peer_state(const struct peer_status *p)
+{
+	char addr[INET6_ADDRSTRLEN];
+
+	m_start("notice-peer");
+	m_add("peer", "%s", p->peer);
+	m_add("kind", "%s", p->server ? "server" : "mesh");
+	m_add("state", "%s", p->state);
+	if (p->remote) {
+		m_add("remote", "%s", p->remote);
+		m_add("proto", "%s", p->proto);
+	}
+	if (p->addr) {
+		remote_str(p->addr, addr, sizeof(addr));
+		if (addr[0])
+			m_add("addr", "%s", addr);
+	}
+	if (p->vpn4)
+		m_add("vpn4", "%s", p->vpn4);
+	if (p->vpn6)
+		m_add("vpn6", "%s", p->vpn6);
+	if (!strcmp(p->state, "down"))
+		m_add("retry", "%d", p->retry);
+	m_send();
+}
+
+static void h_peer_stats(const char *peer, uint64_t rx_bytes,
+			 uint64_t tx_bytes, uint64_t rx_pkts, uint64_t tx_pkts)
+{
+	m_start("notice-stats");
+	m_add("peer", "%s", peer);
 	m_add("rx-bytes", "%llu", (unsigned long long)rx_bytes);
 	m_add("tx-bytes", "%llu", (unsigned long long)tx_bytes);
 	m_add("rx-packets", "%llu", (unsigned long long)rx_pkts);
@@ -456,6 +500,8 @@ static const struct platform_ops helper_ops = {
 	.stats = h_stats,
 	.socket_created = h_socket_created,
 	.auth_pending = h_auth_pending,
+	.peer_state = h_peer_state,
+	.peer_stats = h_peer_stats,
 };
 
 /* ------------------------------------------------------------------ */
@@ -480,10 +526,10 @@ int helper_attach(void *pipe, char *ifname, size_t ifname_len)
 	post_read();
 
 	m_start("hello");
-	m_add("version", "1");
+	m_add("version", "2");
 	if (m_send() < 0)
 		return -1;
-	if (!value(in, "version", v, sizeof(v)) || strcmp(v, "1")) {
+	if (!value(in, "version", v, sizeof(v)) || strcmp(v, "2")) {
 		logmsg("uvpn: helper speaks another protocol version\n");
 		return -1;
 	}

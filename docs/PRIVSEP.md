@@ -300,7 +300,7 @@ vpn6=fd00::1
 
 | key | value |
 |---|---|
-| `peer` | the `<peer>`'s `name`; `profile` for the peer at the top of the profile, a name a `<peer>` may not take |
+| `peer` | the `<peer>`'s `name`; `profile` for the peer at the top of the profile, a name a `<peer>` may not take; in a mesh profile without `pull`, each top-level `remote` is a peer of its own, named `host:port` |
 | `kind` | `server` (a server uvpn pulls from) or `mesh` |
 | `state` | see below |
 | `remote`, `proto` | the `remote` entry in use, as written in the profile (`host:port`), and `udp` or `tcp`; absent in `waiting` |

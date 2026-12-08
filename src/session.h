@@ -33,6 +33,11 @@ struct session;
 /* ------------------------------------------------------------------ */
 
 struct session_cfg {
+	/* The peer this session is a remote of (struct peer_status), owned
+	 * by the caller and outliving the session; NULL for a responder
+	 */
+	const char *peer;
+
 	/* True when we initiate the connection (send HARD_RESET_CLIENT).
 	 * The initiator is OpenVPN's "client" for all protocol and crypto
 	 * purposes; the responder is the "server".

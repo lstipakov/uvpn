@@ -118,9 +118,10 @@ static void ip_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 	(void)tx_pkts;
 }
 
-static void ip_auth_pending(const char *peer, const char *extra,
-			    unsigned timeout_secs)
+static void ip_auth_pending(const char *peer, const char *group,
+			    const char *extra, unsigned timeout_secs)
 {
+	(void)group;
 	/* the daemon cannot open a browser; log the URL/challenge so a human
 	 * running it can act on it (and reply on stdin for CR_TEXT) */
 	logmsg("uvpn: %s: off-band authentication required (%us): %s\n",
@@ -231,9 +232,10 @@ static void mt_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 	       (unsigned long long)rx_pkts, (unsigned long long)tx_pkts);
 }
 
-static void mt_auth_pending(const char *peer, const char *extra,
-			    unsigned timeout_secs)
+static void mt_auth_pending(const char *peer, const char *group,
+			    const char *extra, unsigned timeout_secs)
 {
+	(void)group;
 	/* parseable line the embedder forwards to its UI (browser/code) */
 	logmsg("managed-tun: auth-pending %s %u %s\n", peer, timeout_secs, extra);
 }

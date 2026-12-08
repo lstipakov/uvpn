@@ -286,6 +286,15 @@ struct app_ctx {
 	 */
 	uint64_t stats_rx_bytes, stats_tx_bytes;
 	uint64_t stats_rx_pkts, stats_tx_pkts;
+
+	/* The peers the GUI has been told about (platform->peer_state) */
+	struct peer_note {
+		bool used;
+		bool server;
+		bool has_remote;
+		char name[80];
+	} notes[MAX_PEERS];
+	bool quitting; /* shutting down: no more peer states */
 };
 
 static int find_free_slot(const struct app_ctx *ctx)
@@ -303,6 +312,11 @@ static int slot_of_remote(const struct app_ctx *ctx, int slot)
 			return i;
 	return -1;
 }
+
+static void note_peer(const char *peer, bool server, const char *state,
+		      const struct remote_slot *rs,
+		      const struct sockaddr *addr, const struct session *s,
+		      int retry);
 
 /* The next remote of @r's peer after @r, in table order and wrapping around;
  * @wrapped tells whether it went past the end (or is @r itself).
@@ -350,10 +364,12 @@ static void failover_next(struct app_ctx *ctx, int r)
 	if (!wrapped) {
 		plogmsg(rs->label, "trying the next remote, %s\n", ns->label);
 		ns->retry_at = now_secs();
+		note_peer(ns->group, ns->pull, "connecting", ns, NULL, NULL, 0);
 		return;
 	}
 	ns->retry_at = now_secs() + ns->backoff;
 	plogmsg(ns->label, "will reconnect in %ds\n", ns->backoff);
+	note_peer(ns->group, ns->pull, "down", ns, NULL, NULL, ns->backoff);
 	ns->backoff = ns->backoff * 2 > BACKOFF_MAX ? BACKOFF_MAX :
 						      ns->backoff * 2;
 }
@@ -414,6 +430,138 @@ static int find_free_remote(const struct app_ctx *ctx)
 		if (!ctx->remotes[i].used)
 			return i;
 	return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Peer states, for a GUI (platform->peer_state)                        */
+/* ------------------------------------------------------------------ */
+
+static void remote_label(char *out, size_t n, const char *host, int port);
+
+static void note_peer(const char *peer, bool server, const char *state,
+		      const struct remote_slot *rs,
+		      const struct sockaddr *addr, const struct session *s,
+		      int retry)
+{
+	struct peer_status p = {
+		.peer = peer,
+		.server = server,
+		.state = state,
+		.addr = addr,
+		.retry = retry,
+	};
+
+	if (!platform->peer_state || !peer)
+		return;
+	if (rs) {
+		p.remote = rs->label;
+		p.proto = rs->proto == UVPN_PROTO_TCP ? "tcp" : "udp";
+	}
+	if (s) {
+		p.vpn4 = s->peer_vpn4_set ? s->peer_vpn4_str : NULL;
+		p.vpn6 = s->peer_vpn6_set ? s->peer_vpn6_str : NULL;
+	}
+	platform->peer_state(&p);
+}
+
+/* The mesh peer without remotes that the responder session in @slot
+ * authenticated as, or NULL
+ */
+static const struct peer_note *responder_peer(const struct app_ctx *ctx,
+					      int slot)
+{
+	const struct session *s = ctx->slots[slot];
+
+	if (!s || !s->rawkey_mode || !s->matched_peer_name[0] ||
+	    slot_of_remote(ctx, slot) >= 0)
+		return NULL;
+	for (int i = 0; i < MAX_PEERS; i++)
+		if (ctx->notes[i].used && !ctx->notes[i].has_remote &&
+		    !strcmp(ctx->notes[i].name, s->matched_peer_name))
+			return &ctx->notes[i];
+	return NULL;
+}
+
+/* The peer the session in @slot belongs to, or NULL */
+static const char *session_peer(const struct app_ctx *ctx, int slot)
+{
+	int r = slot_of_remote(ctx, slot);
+	const struct peer_note *n;
+
+	if (r >= 0)
+		return ctx->remotes[r].group;
+	n = responder_peer(ctx, slot);
+	return n ? n->name : NULL;
+}
+
+/* A peer's name as the remote table has it (struct remote_slot.group) */
+static const char *peer_key(const struct args *a, const struct peer_cfg *pe,
+			    char *buf, size_t n)
+{
+	if (pe->name)
+		return pe->name;
+	if (!pe->remote_count)
+		return NULL;
+	remote_label(buf, n, pe->remotes[0].host,
+		     pe->remotes[0].port ? pe->remotes[0].port : a->port);
+	return buf;
+}
+
+/* Tell the GUI about the peers of @a it has not heard of, in order, and
+ * that those @a no longer has are gone: at start, and after a reload
+ */
+static void announce_peers(struct app_ctx *ctx, const struct args *a)
+{
+	bool seen[MAX_PEERS] = { false };
+
+	for (int p = 0; p < a->peer_count; p++) {
+		const struct peer_cfg *pe = &a->peers[p];
+		char buf[80];
+		const char *name = peer_key(a, pe, buf, sizeof(buf));
+		int i, spare = -1, r = -1;
+
+		if (!name)
+			continue;
+		for (i = 0; i < MAX_PEERS; i++) {
+			if (ctx->notes[i].used &&
+			    !strcmp(ctx->notes[i].name, name))
+				break;
+			if (!ctx->notes[i].used && spare < 0)
+				spare = i;
+		}
+		if (i < MAX_PEERS) {
+			seen[i] = true;
+			ctx->notes[i].has_remote = pe->remote_count > 0;
+			continue;
+		}
+		if (spare < 0)
+			continue;
+
+		struct peer_note *nt = &ctx->notes[spare];
+
+		snprintf(nt->name, sizeof(nt->name), "%s", name);
+		nt->used = true;
+		nt->server = pe->pull;
+		nt->has_remote = pe->remote_count > 0;
+		seen[spare] = true;
+		for (int k = 0; k < MAX_REMOTES && r < 0; k++)
+			if (ctx->remotes[k].used &&
+			    !strcmp(ctx->remotes[k].group, name))
+				r = k;
+		if (r >= 0)
+			note_peer(name, pe->pull, "connecting",
+				  &ctx->remotes[r], NULL, NULL, 0);
+		else
+			note_peer(name, false, "waiting", NULL, NULL, NULL,
+				  0);
+	}
+	for (int i = 0; i < MAX_PEERS; i++) {
+		if (!ctx->notes[i].used || seen[i])
+			continue;
+		note_peer(ctx->notes[i].name, ctx->notes[i].server, "removed",
+			  NULL, NULL, NULL, 0);
+		ctx->notes[i].used = false;
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -697,6 +845,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 	const struct remote_slot *rs = cr && cr->pull ? cr : NULL;
 
 	struct session_cfg cfg = {
+		.peer = cr ? cr->group : NULL,
 		.is_initiator = is_initiator,
 		/* UDP: the shared/per-remote datagram socket; TCP: none (the
 		 * stream is @conn).  conn is non-NULL only for TCP.
@@ -780,12 +929,17 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 static void session_destroy(struct app_ctx *ctx, int slot, bool from_kernel)
 {
 	struct session *sess = ctx->slots[slot];
+	const struct peer_note *waits;
 
 	if (!sess)
 		return;
 
+	waits = ctx->was_active[slot] && !ctx->quitting ?
+			responder_peer(ctx, slot) : NULL;
 	ctx->slots[slot] = NULL;
 	ctx->was_active[slot] = false;
+	if (waits)
+		note_peer(waits->name, false, "waiting", NULL, NULL, NULL, 0);
 
 	/* Teardown sends EXIT through the conn (still open), then drops the
 	 * DCO peer; only afterwards do we close the transport.
@@ -822,8 +976,12 @@ static int remote_connect(struct app_ctx *ctx, int r)
 
 	plogmsg(rs->label, "connecting\n");
 
-	if (resolve_remote(rs->host, rs->port, ctx->udp_family,
-			   tcp ? SOCK_STREAM : SOCK_DGRAM, &addr, &addrlen) < 0)
+	int rc = resolve_remote(rs->host, rs->port, ctx->udp_family,
+				tcp ? SOCK_STREAM : SOCK_DGRAM, &addr, &addrlen);
+
+	note_peer(rs->group, rs->pull, "connecting", rs,
+		  rc < 0 ? NULL : (const struct sockaddr *)&addr, NULL, 0);
+	if (rc < 0)
 		return -1;
 
 	/* TCP gets its own connecting socket per remote (a stream socket can
@@ -945,8 +1103,8 @@ static void revoke_session(struct app_ctx *ctx, int slot, const char *why)
 {
 	plogmsg(ctx->slots[slot]->peer_name, "reload: %s, dropping session\n",
 		why);
-	session_destroy(ctx, slot, false);
 	schedule_reconnect(ctx, slot); /* no-op for responder sessions */
+	session_destroy(ctx, slot, false);
 }
 
 /*
@@ -1055,6 +1213,7 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 	}
 
 	failover_kick(ctx);
+	announce_peers(ctx, &na);
 
 	/* Reconcile the inbound mesh trust set (add/revoke peers). */
 	reload_trust(ctx, &na);
@@ -1137,8 +1296,8 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 		"%s deleted peer %u (reason %d)\n", dco_backend_label(),
 		peer_id, (int)reason);
 
-	session_destroy(ctx, slot, true);
 	schedule_reconnect(ctx, slot);
+	session_destroy(ctx, slot, true);
 }
 
 /* The data plane asks for a key rotation (data-channel packet-id space for
@@ -1363,14 +1522,17 @@ static void retire_superseded(struct app_ctx *ctx, int old_slot, int self,
 	plogmsg(old->peer_name,
 		"peer %u superseded by authenticated session %u (%s)\n",
 		old->cfg.dco_peer_id, ctx->slots[self]->cfg.dco_peer_id, why);
-	session_destroy(ctx, old_slot, false);
-	if (r < 0)
+	if (r < 0) {
+		session_destroy(ctx, old_slot, false);
 		return;
+	}
 	if (slot_of_remote(ctx, self) < 0) {
+		session_destroy(ctx, old_slot, false);
 		ctx->remotes[r].slot = self;
 		ctx->remotes[r].retry_at = 0;
 	} else {
 		schedule_reconnect(ctx, old_slot);
+		session_destroy(ctx, old_slot, false);
 	}
 }
 
@@ -1610,8 +1772,8 @@ static void reap_dead_conns(struct app_ctx *ctx)
 			continue;
 		plogmsg(ctx->slots[i] ? ctx->slots[i]->peer_name : NULL,
 			"tcp connection closed\n");
-		session_destroy(ctx, i, false);
 		schedule_reconnect(ctx, i);
+		session_destroy(ctx, i, false);
 	}
 }
 
@@ -1945,6 +2107,7 @@ static int uvpn_run(int argc, char **argv)
 
 	/* Each peer starts with its first remote */
 	failover_kick(&ctx);
+	announce_peers(&ctx, &a);
 
 	/* Self-pipe for off-band crtext responses from uvpn_submit_cr_response */
 	if (pipe2(g_crresp_pipe, O_NONBLOCK | O_CLOEXEC) < 0)
@@ -2115,9 +2278,22 @@ static int uvpn_run(int argc, char **argv)
 					s->peer_vpn6_set ? s->peer_vpn6_str :
 							   "no VPN IP");
 				int r = slot_of_remote(&ctx, i);
+				const struct sockaddr *pa =
+					(const struct sockaddr *)&s->cfg.peer_addr;
 
-				if (r >= 0)
+				if (r >= 0) {
 					reset_backoff(&ctx, r);
+					note_peer(ctx.remotes[r].group,
+						  ctx.remotes[r].pull, "up",
+						  &ctx.remotes[r], pa, s, 0);
+				} else {
+					const struct peer_note *n =
+						responder_peer(&ctx, i);
+
+					if (n)
+						note_peer(n->name, false, "up",
+							  NULL, pa, s, 0);
+				}
 			}
 
 			/* Failed or stalled sessions */
@@ -2144,8 +2320,8 @@ static int uvpn_run(int argc, char **argv)
 				plogmsg(s->peer_name,
 					"session for peer %u %s\n",
 					s->cfg.dco_peer_id, why);
-				session_destroy(&ctx, i, false);
 				schedule_reconnect(&ctx, i);
+				session_destroy(&ctx, i, false);
 			}
 		}
 
@@ -2158,14 +2334,33 @@ static int uvpn_run(int argc, char **argv)
 			ctx.stats_rx_bytes = ctx.stats_tx_bytes = 0;
 			ctx.stats_rx_pkts = ctx.stats_tx_pkts = 0;
 			bool any = false;
+			/* each peer's share, the difference its poll made */
+			const char *pn[MAX_SESSIONS];
+			uint64_t ps[MAX_SESSIONS][4];
+			int np = 0;
 
 			for (int i = 0; i < MAX_SESSIONS; i++) {
 				struct session *s = ctx.slots[i];
 
 				if (s && session_is_active(s)) {
+					uint64_t b[4] = {
+						ctx.stats_rx_bytes,
+						ctx.stats_tx_bytes,
+						ctx.stats_rx_pkts,
+						ctx.stats_tx_pkts,
+					};
+
 					ldco_get_peer_stats(ctx.dco,
 							   s->cfg.dco_peer_id);
 					any = true;
+					pn[np] = session_peer(&ctx, i);
+					if (!pn[np])
+						continue;
+					ps[np][0] = ctx.stats_rx_bytes - b[0];
+					ps[np][1] = ctx.stats_tx_bytes - b[1];
+					ps[np][2] = ctx.stats_rx_pkts - b[2];
+					ps[np][3] = ctx.stats_tx_pkts - b[3];
+					np++;
 				}
 			}
 			if (any)
@@ -2173,6 +2368,9 @@ static int uvpn_run(int argc, char **argv)
 						ctx.stats_tx_bytes,
 						ctx.stats_rx_pkts,
 						ctx.stats_tx_pkts);
+			for (int k = 0; k < np && platform->peer_stats; k++)
+				platform->peer_stats(pn[k], ps[k][0], ps[k][1],
+						     ps[k][2], ps[k][3]);
 		}
 
 		/* Reap TCP sessions whose connection died (EOF/error/bad
@@ -2193,6 +2391,7 @@ static int uvpn_run(int argc, char **argv)
 	}
 
 	logmsg("uvpn: shutting down\n");
+	ctx.quitting = true;
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
