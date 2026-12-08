@@ -949,7 +949,7 @@ static void report_server_info(struct session *sess)
 /* Report a pulled server's DNS and redirect-gateway to a platform that
  * applies them itself (platform->server_up)
  */
-static void report_server_up(struct session *sess)
+static int report_server_up(struct session *sess)
 {
 	const char *dns[MAX_PUSHED_DNS + 1];
 	const char *domains[MAX_PUSHED_DNS + 1];
@@ -958,6 +958,8 @@ static void report_server_up(struct session *sess)
 		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
 		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
 		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
+		.addr4 = sess->addr4_pushed ? sess->pushed_addr4 : NULL,
+		.addr6 = sess->addr6_pushed ? sess->pushed_addr6 : NULL,
 		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
 		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
 		.dns = dns,
@@ -966,14 +968,16 @@ static void report_server_up(struct session *sess)
 	int i;
 
 	if (!platform->server_up || !sess->cfg.pull || !sess->cfg.is_initiator)
-		return;
+		return 0;
 	for (i = 0; i < sess->pushed_dns_count; i++) {
 		dns[i] = sess->pushed_dns[i].addr;
 		domains[i] = sess->pushed_dns[i].domains;
 	}
 	dns[i] = domains[i] = NULL;
-	platform->server_up(&c);
+	if (platform->server_up(&c) < 0)
+		return -1;
 	sess->server_up_sent = true;
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1200,7 +1204,8 @@ static int install_keys(struct session *sess)
 	 */
 	if (!sess->configured_reported) {
 		report_server_info(sess);
-		report_server_up(sess);
+		if (report_server_up(sess) < 0)
+			return -1;
 		platform->configured(sess->cfg.ifname);
 		sess->configured_reported = true;
 	}
