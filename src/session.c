@@ -2908,7 +2908,9 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 	/* Anything larger than MAX_PKT_SIZE plus the tls-crypt overhead
 	 * cannot be ours and would overflow plain[].
 	 */
-	if (len > MAX_PKT_SIZE + TLS_CRYPT_OVERHEAD) {
+	if (len > MAX_PKT_SIZE + (sess->cfg.wrap_key.none ?
+					  1 + SESSION_ID_SIZE :
+					  TLS_CRYPT_OVERHEAD)) {
 		trace("RX DROP: oversized datagram (wire=%zu)", len);
 		return 0;
 	}
@@ -2964,11 +2966,13 @@ int session_recv_packet(struct session *sess, const uint8_t *buf, size_t len,
 	 * and re-injected, possibly from another address) must not reach
 	 * the reliability layer, a SOFT_RESET handler or the address float.
 	 */
-	if (!tls_crypt_replay_check(&sess->wrap_replay, buf, len)) {
-		trace("RX DROP: tls-crypt replay");
-		return 0;
+	if (!sess->cfg.wrap_key.none) {
+		if (!tls_crypt_replay_check(&sess->wrap_replay, buf, len)) {
+			trace("RX DROP: tls-crypt replay");
+			return 0;
+		}
+		tls_crypt_replay_update(&sess->wrap_replay, buf);
 	}
-	tls_crypt_replay_update(&sess->wrap_replay, buf);
 
 	if (!sess->peer_session_id_known) {
 		memcpy(sess->peer_session_id, peer_sid, SESSION_ID_SIZE);

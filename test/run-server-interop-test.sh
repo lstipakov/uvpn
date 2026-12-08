@@ -36,9 +36,13 @@
 # server gets a fresh server key and uvpn a client key wrapped by it, as an
 # inline <tls-crypt-v2> block of its config file.
 #
+# Set UVPN_NO_TLS_CRYPT=1 to use neither: plain TLS on the control channel,
+# as stock allows with a server that has no tls-crypt or tls-auth.
+#
 # Usage:  bash test/run-server-interop-test.sh
 #         UVPN_SERVER_IPV6=1 bash test/run-server-interop-test.sh
 #         UVPN_TLS_CRYPT_V2=1 bash test/run-server-interop-test.sh
+#         UVPN_NO_TLS_CRYPT=1 bash test/run-server-interop-test.sh
 
 set -euo pipefail
 
@@ -98,6 +102,7 @@ CLI_VPN6=2001:db8:96::1000
 SRV_RENEG=15                    # server drives the soft resets
 
 TLS_CRYPT_V2="${UVPN_TLS_CRYPT_V2:-0}"
+NO_TLS_CRYPT="${UVPN_NO_TLS_CRYPT:-0}"
 PUSH_ROUTES=80
 V2_SRV_KEY="/tmp/uvpn-srvinterop-v2srv-$$.key"
 V2_CLI_KEY="/tmp/uvpn-srvinterop-v2cli-$$.key"
@@ -214,6 +219,9 @@ start_server() {
             --genkey tls-crypt-v2-client "$V2_CLI_KEY" >/dev/null
         tc=(--tls-crypt-v2 "$V2_SRV_KEY")
         echo "[srv-interop] Using tls-crypt-v2 (fresh server and client keys)."
+    elif [ "$NO_TLS_CRYPT" = 1 ]; then
+        tc=()
+        echo "[srv-interop] No tls-crypt: plain TLS control channel."
     fi
     # Enough routes that the server splits its PUSH_REPLY into several
     # parts (push-continuation), as large real deployments do.
@@ -256,6 +264,8 @@ start_client() {
         # inline, as in a profile a server hands out
         { echo "<tls-crypt-v2>"; cat "$V2_CLI_KEY"; echo "</tls-crypt-v2>"; } \
             >> "$CLI_CONF"
+        tc=()
+    elif [ "$NO_TLS_CRYPT" = 1 ]; then
         tc=()
     fi
     ip netns exec "$CLI_NS" \

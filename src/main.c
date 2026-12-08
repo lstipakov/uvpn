@@ -280,6 +280,8 @@ struct app_ctx {
 	int udp_family; /* AF_INET or AF_INET6 (dual-stack); also resolve family */
 	ldco_context_t *dco;
 	struct tls_wrap_key initiator_key, responder_key;
+	/* the top has a tls-crypt key: inbound peers can be answered */
+	bool responder_ok;
 
 	/* Per-poll traffic accumulator: zeroed before each stats poll, then
 	 * summed across the active peers by on_peer_stats()
@@ -710,9 +712,17 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 		logmsg("uvpn: %s: failed to load tls-crypt key\n", rs->label);
 		return -1;
 	}
-	if (k == 0) {
+	if (k == 0 && !pe->pull) {
 		logmsg("uvpn: %s: tls-crypt is required\n", rs->label);
 		return -1;
+	}
+	if (k == 0) {
+		/* as stock, to a server without tls-crypt or tls-auth: TLS
+		 * still authenticates it, but anyone can start a handshake
+		 */
+		plogmsg(rs->label, "no tls-crypt: control channel not wrapped\n");
+		rs->initiator_key.none = true;
+		rs->responder_key.none = true;
 	}
 
 	/* credentials, for a server we pull from */
@@ -1652,7 +1662,7 @@ static int demux(struct app_ctx *ctx, const uint8_t *buf, size_t len,
 	uint8_t scratch[MAX_PKT_SIZE];
 	size_t scratch_len;
 
-	if (len > sizeof(scratch) + TLS_CRYPT_OVERHEAD ||
+	if (!ctx->responder_ok || len > sizeof(scratch) + TLS_CRYPT_OVERHEAD ||
 	    tls_crypt_unwrap(&ctx->responder_key, buf, len, scratch,
 			     &scratch_len) < 0)
 		return -1;
@@ -1752,7 +1762,8 @@ static void accept_tcp(struct app_ctx *ctx)
 			free(conn);
 			return;
 		}
-		if (!admit_responder(ctx, (struct sockaddr *)&conn->peer)) {
+		if (!ctx->responder_ok ||
+		    !admit_responder(ctx, (struct sockaddr *)&conn->peer)) {
 			conn_free(conn);
 			free(conn);
 			continue;
@@ -1938,11 +1949,14 @@ static int uvpn_run(int argc, char **argv)
 	 * blocks may override it per remote.  Loaded here (before the remote
 	 * table) so each remote can copy or fall back to it.
 	 */
-	if (tls_wrap_key_load_conn(&a.conn, &ctx.initiator_key,
-				   &ctx.responder_key) < 0) {
+	int tk = tls_wrap_key_load_conn(&a.conn, &ctx.initiator_key,
+					&ctx.responder_key);
+
+	if (tk < 0) {
 		logmsg("uvpn: failed to load tls-crypt key\n");
 		return 1;
 	}
+	ctx.responder_ok = tk > 0;
 
 	/* The remote table: every remote of every peer, with the settings
 	 * resolved (see setup_remote).  Label is "[host]:port" for an IPv6

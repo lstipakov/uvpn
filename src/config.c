@@ -64,7 +64,8 @@ void usage(const char *prog)
 		"  remote HOST [PORT]          peer to connect to, OpenVPN style\n"
 		"                              (repeatable; PORT space-separated,\n"
 		"                              defaults to --port; IPv6 host bare)\n"
-		"  tls-crypt FILE|BASE64       tls-crypt static key: a file, or\n"
+		"  tls-crypt FILE|BASE64       tls-crypt static key (optional for a\n"
+		"                              server we pull from): a file, or\n"
 		"                              (if not a file) a base64 key\n"
 		"  tls-crypt-v2 FILE           tls-crypt-v2 client key (pull only)\n"
 		"  cert FILE | key FILE        own certificate / private key\n"
@@ -1397,8 +1398,10 @@ int parse_args(int argc, char **argv, struct args *a)
 			return -1;
 		}
 	} else if (!top_own && (top_n || !servers)) {
-		/* the settings at the top are used as they are: complete */
-		if (!tc) {
+		/* the settings at the top are used as they are: complete.  A
+		 * server we pull from may go without tls-crypt, as in stock.
+		 */
+		if (!tc && !a->pull) {
 			logmsg("uvpn: tls-crypt is required\n");
 			return -1;
 		}
