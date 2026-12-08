@@ -47,6 +47,7 @@
 #include "tls_wrap.h"
 #include "transport.h"
 #include "win.h" /* empty except on Windows */
+#include "helper.h" /* likewise */
 #include "version.h" /* UVPN_GIT, generated at build time */
 
 #ifndef UVPN_VERSION
@@ -1513,24 +1514,26 @@ static void reap_dead_conns(struct app_ctx *ctx)
 #ifdef _WIN32
 void uvpn_submit_cr_response(const char *text);
 
-/* option service: the Windows service's stop and reload events, or NULL */
-static HANDLE g_service_ev[2];
-
 /*
  * The waiting and I/O of one event-loop iteration on Windows, in place of
  * the poll() block in uvpn_run().  libdco's event handle covers the driver's
  * events and every UDP socket (there is no TCP on Windows yet), so it is
  * the one thing to wait on, with the same one-second tick, along with the
- * service's events when a Windows service runs uvpn.  The crtext
+ * helper's channel when there is one.  The crtext
  * self-pipe cannot be waited on, so it is read every tick; while a
  * challenge is pending, a thread feeds it the lines typed on stdin.
  */
 static int loop_wait_win(struct app_ctx *ctx)
 {
-	HANDLE h[3] = { ldco_get_wait_handle(ctx->dco), g_service_ev[0],
-			g_service_ev[1] };
-	DWORD w = WaitForMultipleObjects(g_service_ev[0] ? 3 : 1, h, FALSE,
-					 1000);
+	HANDLE h[2] = { ldco_get_wait_handle(ctx->dco) };
+	DWORD n = 1, helper_i = 0;
+	DWORD w;
+
+	if (ctx->args->helper) {
+		helper_i = n;
+		h[n++] = helper_wait_handle();
+	}
+	w = WaitForMultipleObjects(n, h, FALSE, 1000);
 
 	if (w == WAIT_FAILED) {
 		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
@@ -1538,10 +1541,10 @@ static int loop_wait_win(struct app_ctx *ctx)
 	}
 	if (w == WAIT_OBJECT_0)
 		ldco_process_events(ctx->dco);
-	else if (w == WAIT_OBJECT_0 + 1)
-		g_stop = 1; /* the service stops us */
-	else if (w == WAIT_OBJECT_0 + 2)
-		g_reload = 1; /* the service's SIGHUP */
+	else if (helper_i && w == WAIT_OBJECT_0 + helper_i) {
+		if (helper_process())
+			g_stop = 1; /* ev=shutdown, or the helper is gone */
+	}
 
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
@@ -1584,8 +1587,17 @@ static int uvpn_run(int argc, char **argv)
 		return 1;
 	}
 #ifdef _WIN32
-	if (a.service_event && !g_service_ev[0] &&
-	    win_service_open(a.service_event, g_service_ev) < 0)
+	/* Run by a privileged helper (docs/PRIVSEP.md): it does what needs
+	 * privileges, and provides the adapter, opened (--dco-handle)
+	 */
+	static char helper_ifname[256];
+
+	if (a.dco_handle && !a.helper) {
+		logmsg("uvpn: --dco-handle needs --helper\n");
+		return 1;
+	}
+	if (a.helper &&
+	    helper_attach(a.helper, helper_ifname, sizeof(helper_ifname)) < 0)
 		return 1;
 #endif
 
@@ -1733,14 +1745,26 @@ static int uvpn_run(int argc, char **argv)
 	 * ovpn-dco adapter: the one --dev names (friendly name or GUID), or
 	 * else the first one no other process holds.
 	 */
-	ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
-	if (!ctx.dco) {
-		logmsg("uvpn: cannot open %s: %s\n",
-		       a.dev ? a.dev : "an ovpn-dco adapter",
-		       errno == EBUSY ? "in use" : strerror(errno));
-		return 1;
+	if (a.dco_handle) {
+		/* the helper opened it, and named it in its hello */
+		ctx.dco = ldco_new_handle(a.dco_handle, LDCO_MODE_MP, &dco_cbs,
+					  &ctx);
+		if (!ctx.dco) {
+			logmsg("uvpn: cannot use --dco-handle: %s\n",
+			       strerror(errno));
+			return 1;
+		}
+		a.dev = helper_ifname;
+	} else {
+		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+		if (!ctx.dco) {
+			logmsg("uvpn: cannot open %s: %s\n",
+			       a.dev ? a.dev : "an ovpn-dco adapter",
+			       errno == EBUSY ? "in use" : strerror(errno));
+			return 1;
+		}
+		a.dev = ldco_get_ifname(ctx.dco);
 	}
-	a.dev = ldco_get_ifname(ctx.dco);
 	logmsg("uvpn: using adapter \"%s\"\n", a.dev);
 #else
 	/* Create the ovpn interface in multi-peer mode */

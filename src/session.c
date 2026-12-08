@@ -933,6 +933,8 @@ static void report_server_up(struct session *sess)
 		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
 		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
 		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
+		.addr4 = sess->addr4_pushed ? sess->pushed_addr4 : NULL,
+		.addr6 = sess->addr6_pushed ? sess->pushed_addr6 : NULL,
 		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
 		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
 		.dns = dns,

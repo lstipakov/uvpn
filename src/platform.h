@@ -38,9 +38,14 @@ struct server_config {
 	const char *name; /* the server's display name, as in the logs */
 	/* its transport address, to keep outside a redirect */
 	const struct sockaddr *remote;
-	/* its VPN addresses, the next hop of a redirect; NULL when none */
+	/* the server's VPN addresses, the next hop of a redirect; NULL when
+	 * none
+	 */
 	const char *gw4;
 	const char *gw6;
+	/* ours, as it assigned them; NULL when none */
+	const char *addr4;
+	const char *addr6;
 	bool redirect4; /* redirect-gateway, per family */
 	bool redirect6;
 	/* DNS servers, and the domains they are for (none: all names);
@@ -135,6 +140,12 @@ void platform_use_managed_tun(void);
 
 /* Install a custom table (embedder/JNI); pass NULL to restore defaults. */
 void platform_set_ops(const struct platform_ops *ops);
+
+/* Install the table of a privileged helper (docs/PRIVSEP.md), which
+ * configures a device uvpn's own: unlike platform_set_ops(), the device
+ * does not count as embedder-owned (platform_is_managed_tun())
+ */
+void platform_use_helper(const struct platform_ops *ops);
 
 /* True unless the standalone daemon's default ("ip" ops) is active, i.e. the
  * tun device is embedder-owned (managed-tun or a custom table).  Such a device

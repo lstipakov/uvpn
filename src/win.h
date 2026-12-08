@@ -36,14 +36,10 @@ ssize_t win_pipe_read(int fd, void *buf, size_t len);
  */
 void win_stdin_lines(void (*deliver)(const char *line));
 
-/*
- * Open the events a Windows service controls uvpn with (option service
- * NAME): @ev[0] the event NAME, set to stop uvpn; @ev[1] the event
- * NAME-reload, set to reload its config.  The service creates both first.
- *
- * @return  0, or -1 (logged)
+/* An inherited handle given on the command line as its value in decimal
+ * (--helper, --config-handle, --dco-handle); NULL if @s is not one
  */
-int win_service_open(const char *name, HANDLE ev[2]);
+HANDLE win_handle_arg(const char *s);
 
 #endif /* _WIN32 */
 

@@ -5,9 +5,10 @@
  * What platform.c does with ip(8) on Linux, done here on the ovpn-dco
  * adapter libdco opened, which is named by its friendly name
  * (ldco_get_ifname()): addresses with CreateUnicastIpAddressEntry(),
- * routes with CreateIpForwardEntry2().  DNS and redirect-gateway are left
- * to a service, which uvpn tells what each server pushed (see the end of
- * this file).
+ * routes with CreateIpForwardEntry2().  DNS and redirect-gateway change
+ * the whole system: uvpn-service applies them when it runs uvpn as its
+ * helper (docs/PRIVSEP.md); without one, they are logged and ignored, as
+ * on Linux.
  *
  * The adapter has no link layer, and ovpn-dco-win picks the peer for a
  * packet itself, by the peer's VPN address or an iroute (ldco_route_add()).
@@ -222,63 +223,4 @@ int win_route_del(const char *ifname, const char *dst, int prefix)
 	FreeMibTable(routes);
 	return err == NO_ERROR ? 0 : failed("route del", dst, prefix, ifname,
 					    err);
-}
-
-/* ------------------------------------------------------------------ */
-/* Server settings, for the service                                     */
-/* ------------------------------------------------------------------ */
-
-/*
- * DNS and redirect-gateway change the whole system, so a service applies
- * them (NRPT rules, half routes, a route keeping the server outside the
- * tunnel) and takes them away again, also when uvpn dies.  uvpn reports a
- * pulled server's settings as one line on its output:
- *
- *   uvpn-event: server-up name=NAME remote=ADDR gw4=ADDR gw6=ADDR
- *               redirect=4,6 dns=ADDR,ADDR domains=DOMAIN,DOMAIN
- *   uvpn-event: server-down name=NAME
- *
- * (server-up is one line).  A field without a value is empty: "gw6=".
- * Values hold no spaces: addresses, domain names, and the server's name.
- */
-
-static void list(char *buf, size_t len, const char *const *items)
-{
-	buf[0] = '\0';
-	for (int i = 0; items[i]; i++)
-		snprintf(buf + strlen(buf), len - strlen(buf), "%s%s",
-			 i ? "," : "", items[i]);
-}
-
-void win_server_up(const struct server_config *c)
-{
-	char remote[INET6_ADDRSTRLEN] = "";
-	char dns[512], domains[2048];
-	const struct sockaddr *sa = c->remote;
-
-	if (sa->sa_family == AF_INET) {
-		inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr,
-			  remote, sizeof(remote));
-	} else if (sa->sa_family == AF_INET6) {
-		const struct in6_addr *a =
-			&((const struct sockaddr_in6 *)sa)->sin6_addr;
-
-		if (IN6_IS_ADDR_V4MAPPED(a))
-			inet_ntop(AF_INET, &a->s6_addr[12], remote,
-				  sizeof(remote));
-		else
-			inet_ntop(AF_INET6, a, remote, sizeof(remote));
-	}
-	list(dns, sizeof(dns), c->dns);
-	list(domains, sizeof(domains), c->domains);
-	logmsg("uvpn-event: server-up name=%s remote=%s gw4=%s gw6=%s redirect=%s%s%s dns=%s domains=%s\n",
-	       c->name, remote, c->gw4 ? c->gw4 : "", c->gw6 ? c->gw6 : "",
-	       c->redirect4 ? "4" : "",
-	       c->redirect4 && c->redirect6 ? "," : "",
-	       c->redirect6 ? "6" : "", dns, domains);
-}
-
-void win_server_down(const char *name)
-{
-	logmsg("uvpn-event: server-down name=%s\n", name);
 }

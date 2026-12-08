@@ -88,7 +88,6 @@ static void ip_socket_created(int fd)
 	(void)fd; /* nothing to do on plain Linux */
 }
 
-#ifndef _WIN32
 static void ip_dns_add(const char *addr)
 {
 	/* resolv.conf/resolved integration is out of scope for the
@@ -103,7 +102,6 @@ static void ip_redirect_gateway(const char *ifname, bool ipv4, bool ipv6)
 	logmsg("uvpn: ignoring pushed redirect-gateway via %s (ipv4=%d ipv6=%d, unsupported here)\n",
 	       ifname, ipv4, ipv6);
 }
-#endif /* !_WIN32 */
 
 static void ip_configured(const char *ifname)
 {
@@ -136,18 +134,15 @@ static const struct platform_ops ip_ops = {
 	.addr_del = win_addr_del,
 	.route_add = win_route_add,
 	.route_del = win_route_del,
-	/* DNS and redirect-gateway are the service's (see server_up) */
-	.server_up = win_server_up,
-	.server_down = win_server_down,
 #else
 	.link_up = ip_link_up,
 	.addr_add = ip_addr_add,
 	.addr_del = ip_addr_del,
 	.route_add = ip_route_add,
 	.route_del = ip_route_del,
+#endif
 	.dns_add = ip_dns_add,
 	.redirect_gateway = ip_redirect_gateway,
-#endif
 	.configured = ip_configured,
 	.stats = ip_stats,
 	.socket_created = ip_socket_created,
@@ -261,18 +256,27 @@ static const struct platform_ops managed_tun_ops = {
 /* ------------------------------------------------------------------ */
 
 const struct platform_ops *platform = &ip_ops;
+static bool platform_helper; /* platform_use_helper() */
 
 void platform_use_managed_tun(void)
 {
 	platform = &managed_tun_ops;
+	platform_helper = false;
 }
 
 void platform_set_ops(const struct platform_ops *ops)
 {
 	platform = ops ? ops : &ip_ops;
+	platform_helper = false;
+}
+
+void platform_use_helper(const struct platform_ops *ops)
+{
+	platform = ops;
+	platform_helper = true;
 }
 
 bool platform_is_managed_tun(void)
 {
-	return platform != &ip_ops;
+	return platform != &ip_ops && !platform_helper;
 }

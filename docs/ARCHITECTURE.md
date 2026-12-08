@@ -557,21 +557,18 @@ ovpn-dco adapter libdco opened, with pushed routes via the server's VPN
 address (so Windows picks that server's address as the source), and clears
 what a previous run left on the adapter the first time it touches it.
 
-DNS and `redirect-gateway` change the whole system, so on Windows a service
-applies them (NRPT rules, the default route through the tunnel, a route
-keeping the server outside it) and takes them away again, also when uvpn
-dies. uvpn reports each pulled server's settings once its addresses and
-routes are in place, through `server_up` and `server_down`, as one line
-each on its output:
-
-```
-uvpn-event: server-up name=NAME remote=ADDR gw4=ADDR gw6=ADDR redirect=4,6 dns=ADDR,ADDR domains=DOMAIN,DOMAIN
-uvpn-event: server-down name=NAME
-```
-
-`remote` is the server's transport address; `gw4`/`gw6` its VPN addresses,
-the next hop for a redirect; `domains` the ones its DNS servers are for
-(none: all names). A field without a value is empty (`gw6=`).
+DNS and `redirect-gateway` change the whole system, so on Windows
+uvpn-service applies them (NRPT rules, the default route through the
+tunnel, a route keeping the server outside it) and takes them away again,
+also when uvpn dies. It does so when it runs uvpn as its helper
+(`docs/PRIVSEP.md`): uvpn reports each pulled server's settings, once its
+addresses and routes are in place, through `server_up` and `server_down`,
+which the helper's table sends over the channel as `dns-set` and
+`redirect-on` and their undoing. `remote` is the server's transport
+address; `gw4`/`gw6` its VPN addresses, the next hop for a redirect;
+`domains` the ones its DNS servers are for (none: all names). Without the
+service, uvpn logs pushed DNS and redirect-gateway and ignores them, as on
+Linux.
 
 Managed-tun mode (`--tun-fd`,
 selected by an Android-style embedder) swaps in an implementation that

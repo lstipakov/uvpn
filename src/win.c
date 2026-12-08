@@ -21,21 +21,21 @@ int win_sockets_init(void)
 	return 0;
 }
 
-int win_service_open(const char *name, HANDLE ev[2])
+HANDLE win_handle_arg(const char *s)
 {
-	char reload[MAX_PATH];
+	unsigned long long v = 0;
 
-	snprintf(reload, sizeof(reload), "%s-reload", name);
-	ev[0] = OpenEventA(SYNCHRONIZE, FALSE, name);
-	ev[1] = OpenEventA(SYNCHRONIZE, FALSE, reload);
-	if (!ev[0] || !ev[1]) {
-		fprintf(stderr, "uvpn: cannot open service event %s: error %lu\n",
-			ev[0] ? reload : name, (unsigned long)GetLastError());
-		if (ev[0])
-			CloseHandle(ev[0]);
-		return -1;
+	if (!*s || strlen(s) > 20)
+		return NULL;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9')
+			return NULL;
+		v = v * 10 + (unsigned)(*s - '0');
 	}
-	return 0;
+	/* handle values are multiples of 4; 0 and -1 are never handles */
+	if (!v || v % 4 || v > (uintptr_t)-2)
+		return NULL;
+	return (HANDLE)(uintptr_t)v;
 }
 
 ssize_t win_pipe_read(int fd, void *buf, size_t len)

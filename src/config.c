@@ -36,6 +36,10 @@
 
 #include "config.h"
 #include "log.h"
+#ifdef _WIN32
+#include <fcntl.h> /* _O_BINARY */
+#include "win.h"
+#endif
 
 #define MAX_CONFIG_DEPTH 5 /* nested "config" includes */
 #define MAX_LINE_TOKENS 8
@@ -96,6 +100,14 @@ void usage(const char *prog)
 		"peer-fingerprint) and tls-crypt; omitted fields inherit the\n"
 		"globals.  <connection> blocks and bare 'remote' lines do not mix.\n"
 		"\n"
+#ifdef _WIN32
+		"Run by a privileged helper (docs/PRIVSEP.md; command line only,\n"
+		"each H an inherited handle's value in decimal):\n"
+		"  --helper H                  the channel to the helper\n"
+		"  --config-handle H           the config file, opened by it\n"
+		"  --dco-handle H              the ovpn-dco device, opened by it\n"
+		"\n"
+#endif
 		"One-shot:\n"
 		"  --genkey                    print a fresh Ed25519 keypair as\n"
 		"                              'privkey'/'pubkey' config directives\n"
@@ -206,6 +218,9 @@ static bool is_redirect_flag(const char *s)
 }
 
 static int config_load_depth(const char *path, struct args *a, int depth);
+#ifdef _WIN32
+static int config_load_handle(const char *s, struct args *a, int depth);
+#endif
 
 /*
  * Apply one option with its arguments.
@@ -372,14 +387,30 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		}
 		return 0;
 #ifdef _WIN32
-	} else if (!strcmp(opt, "service")) {
-		/* As OpenVPN's --service, run by a Windows service: see
-		 * struct args.  Its optional second argument is accepted and
-		 * ignored.
+	} else if (!strcmp(opt, "config-handle") && depth == 0) {
+		/* the privileged helper's: see docs/PRIVSEP.md (command line
+		 * only, like the two below)
 		 */
 		NEED(1);
-		a->service_event = rest[0];
-		return nrest >= 2 ? 2 : 1;
+		if (config_load_handle(rest[0], a, depth + 1) < 0)
+			return -1;
+		return 1;
+	} else if (!strcmp(opt, "helper") && depth == 0) {
+		NEED(1);
+		a->helper = win_handle_arg(rest[0]);
+		if (!a->helper) {
+			logmsg("uvpn: bad --helper %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
+	} else if (!strcmp(opt, "dco-handle") && depth == 0) {
+		NEED(1);
+		a->dco_handle = win_handle_arg(rest[0]);
+		if (!a->dco_handle) {
+			logmsg("uvpn: bad --dco-handle %s\n", rest[0]);
+			return -1;
+		}
+		return 1;
 #endif
 	} else if (!strcmp(opt, "tun-fd")) {
 		/* Managed-tun mode: run the data plane over this externally
@@ -711,6 +742,9 @@ static int store_inline(struct args *a, const char *tag, char *content)
 	return 0;
 }
 
+static int config_load_fp(FILE *fp, const char *path, struct args *a,
+			  int depth);
+
 static int config_load_depth(const char *path, struct args *a, int depth)
 {
 	if (depth >= MAX_CONFIG_DEPTH) {
@@ -728,7 +762,35 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 		logmsg("%s: %s\n", path, strerror(errno));
 		return -1;
 	}
+	return config_load_fp(fp, path, a, depth);
+}
 
+#ifdef _WIN32
+/*
+ * --config-handle H: the configuration file, opened for reading by the
+ * service that started uvpn, which cannot open it itself (see
+ * docs/PRIVSEP.md).  @s is the inherited handle's value, in decimal.
+ */
+static int config_load_handle(const char *s, struct args *a, int depth)
+{
+	HANDLE h = win_handle_arg(s);
+	int fd = h ? _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY) : -1;
+	FILE *fp = fd >= 0 ? _fdopen(fd, "rb") : NULL;
+
+	if (!fp) {
+		logmsg("config: bad --config-handle %s\n", s);
+		if (fd >= 0)
+			_close(fd);
+		return -1;
+	}
+	return config_load_fp(fp, "config-handle", a, depth);
+}
+#endif
+
+/* Parse the file @fp (named @path in messages) and close it */
+static int config_load_fp(FILE *fp, const char *path, struct args *a,
+			  int depth)
+{
 	/* Read the whole file.  The buffer is intentionally never freed:
 	 * option arguments and inline blocks point straight into it and are
 	 * used for the whole process lifetime.
@@ -888,7 +950,8 @@ static int config_load_depth(const char *path, struct args *a, int depth)
 
 int config_load(const char *path, struct args *a)
 {
-	return config_load_depth(path, a, 0);
+	/* depth 1, as from --config: depth 0 is the command line's own */
+	return config_load_depth(path, a, 1);
 }
 
 /* ------------------------------------------------------------------ */

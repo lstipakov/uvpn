@@ -1,6 +1,7 @@
 # Running uvpn without privileges
 
-Status: **draft**, for review. Nothing here is implemented yet.
+Status: implemented on Windows, where uvpn-service is the helper. The
+Linux part is a proposal.
 
 uvpn parses untrusted network input: TLS records, control messages,
 pushed options. Today it does so with full privileges: as LocalSystem
@@ -36,8 +37,11 @@ user, and the interactive service sets addresses, routes and DNS for it.
 
 uvpn-service is the helper. It:
 
-- opens the profile (profiles hold private keys and are readable only
-  by SYSTEM and administrators) but never parses it;
+- opens the profile, and checks it, but leaves parsing it to uvpn.
+  Profiles hold private keys: they are readable only by SYSTEM and
+  administrators, only Administrators and Network Configuration
+  Operators (S-1-5-32-556) may add or remove one, and a connection
+  belongs to the user who made it;
 - opens the ovpn-dco-win device for the session's adapter;
 - starts uvpn with a restricted token at low integrity, which inherits
   the channel, the profile and the device handle;
@@ -58,10 +62,10 @@ with a low integrity label).
 
 The helper never accepts a file path or a command from uvpn.
 
-**The adapter** is persistent: the installer creates it once. The
-helper picks a free adapter and clears its addresses before starting
-uvpn (another VPN client may have left some). At teardown it removes
-only what the session added.
+**The adapter** is persistent: the installer creates it once, and the
+helper uses that one adapter. It clears the adapter's addresses before
+starting uvpn (another VPN client may have left some). At teardown it
+removes only what the session added.
 
 ## The channel
 
@@ -104,7 +108,7 @@ The channel replaces two things:
   imitates one. The log stays plain text, for people.
 - **The `--service EVENT` stop signal.** A restricted process cannot
   open those named events. The helper sends `ev=shutdown` instead, and
-  `--service` goes away.
+  uvpn has no `--service` any more.
 
 **Channel lifetime is session lifetime.** When the channel closes,
 whether uvpn exited, crashed or was killed, the helper undoes
@@ -116,7 +120,8 @@ One message is one pipe message, at most 64 KiB. It is UTF-8 text: one
 `key=value` per line, in the style of uvpn-windows' `common/proto.h`.
 
 - The first line of a request is `op=NAME`. The second is `id=N`, a
-  number uvpn chooses, which the reply repeats.
+  number from 1 to 999999, which the reply repeats. uvpn counts up from
+  1 and starts again at 1 after 999999.
 - A value runs to the end of the line. It may not contain a newline or
   NUL.
 - A key may repeat when an operation takes a list (for example
@@ -198,7 +203,7 @@ provides for this channel.
 |---|---|---|
 | `route-add` | `dst`, `prefix`, [`gateway`], [`metric`] | add a route through the tunnel |
 | `route-del` | `dst`, `prefix` | remove a route this session added |
-| `redirect-on` | `remote` (repeatable), [`gw4`], [`gw6`], `ipv4=0/1`, `ipv6=0/1` | send all traffic through the tunnel |
+| `redirect-on` | `remote` (repeatable), `ipv4=0/1`, `ipv6=0/1`, `gw4` with `ipv4=1`, `gw6` with `ipv6=1` | send all traffic through the tunnel |
 | `redirect-off` | | undo `redirect-on` |
 
 `redirect-on` adds `0/1` and `128/1` (`::/1`, `8000::/1`) through the
@@ -209,6 +214,9 @@ gateway, so the tunnel's own packets don't loop. That is what
 uvpn sends `redirect-on` for the first pulled server that pushes
 redirect-gateway, and `redirect-off` when that server's session ends.
 Other servers' redirects are ignored meanwhile.
+
+`gw4` and `gw6` are the server's VPN addresses, the next hop through
+the tunnel: each is required for a family that is on.
 
 A default route (`prefix=0`) is not allowed through `route-add`:
 `redirect-on` is the only way to take the default route.
@@ -280,9 +288,12 @@ addresses, routes, redirect and bypass routes, DNS. When the channel
 closes it undoes them and makes sure uvpn has exited. It leaves the
 adapter itself in place.
 
-It also writes each change to the registry, as
-`HKLM\SOFTWARE\uvpn\BypassRoutes` already does, so that after its own
-crash it cleans up when it next starts.
+After a crash of its own, the helper cleans up when it next starts. It
+records the bypass routes in the registry
+(`HKLM\SOFTWARE\uvpn\BypassRoutes`) and removes those, and it removes
+NRPT rules by the prefix of their names. Nothing else is recorded: the
+adapter's addresses are cleared before the next session (see
+[the adapter](#windows-the-helper)), and the MTU is left as it is.
 
 ## What the helper enforces
 
@@ -319,15 +330,17 @@ system.
 
 ## In-process mode
 
-The same operations have a direct implementation inside uvpn, used
-when there is no `--helper`. It is what uvpn does today (the
-`platform_ops` table), so `uvpn --config ...` run as an administrator,
-and the test suite, keep working unchanged.
+Without `--helper`, uvpn does it all itself, through its default
+`platform_ops` table, so `uvpn --config ...` run as an administrator,
+and the test suite, keep working. On Windows that is the interface, its
+addresses and its routes. DNS and redirect-gateway change the whole
+system and are the helper's: without one, uvpn logs them and ignores
+them, as on Linux.
 
-Both paths go through one table. `platform_ops` grows the operations
-above and loses `dns_add`, `redirect_gateway`, `server_up` and
-`server_down`, which `dns-set` and `redirect-on` replace. An in-process
-implementation and a channel client implement it.
+With `--helper`, uvpn swaps in the channel's table
+(`platform_use_helper()`). It implements the same hooks with the
+operations above: `server_up` and `server_down` become `dns-set`,
+`redirect-on` and their undoing, and the rest become the notices.
 
 ## Linux: a systemd unit
 

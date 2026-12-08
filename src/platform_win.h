@@ -14,8 +14,4 @@ int win_route_add(const char *ifname, const char *dst, int prefix,
 		  const char *gateway, const char *src);
 int win_route_del(const char *ifname, const char *dst, int prefix);
 
-struct server_config;
-void win_server_up(const struct server_config *c);
-void win_server_down(const char *name);
-
 #endif /* UVPN_PLATFORM_WIN_H */
