@@ -439,13 +439,14 @@ implements:
   (`dco_route_add`) so a routed subnet resolves to the serving peer;
 - `ping` / `ping-restart`;
 - DNS servers and `redirect-gateway`, reported through `platform_ops` (an
-  embedder applies them; the standalone daemon on Linux logs and ignores them,
-  deliberately never touching the host resolver or default route; on Windows
-  it sets the adapter's DNS servers). uvpn announces `IV_PROTO_DNS_OPTION_V2`,
-  so an OpenVPN 2.7 server pushes `dns server N address A[:port] ...`; only the
-  addresses are used (on port 53), and the other `dns` settings
-  (`resolve-domains`, `search-domains`, `dnssec`, `transport`, `sni`) are
-  logged and ignored. Older servers' `dhcp-option DNS`/`DNS6` still work;
+  embedder or, on Windows, a service applies them; the standalone daemon on
+  Linux logs and ignores them, deliberately never touching the host resolver
+  or default route). uvpn announces `IV_PROTO_DNS_OPTION_V2`, so an OpenVPN
+  2.7 server pushes `dns server N address A[:port] ...` and
+  `dns server N resolve-domains ...`; the addresses (on port 53) and domains
+  are used, and the other `dns` settings (`search-domains`, `dnssec`,
+  `transport`, `sni`) are logged and ignored. Older servers'
+  `dhcp-option DNS`/`DNS6` still work;
 - `auth-token` / `auth-token-user`, which transparently replace the
   password/username on every later renegotiation, so token-validated rekeys
   never re-hit the server's verify script.
@@ -552,9 +553,27 @@ up, address add/del, route add/del (with an optional next-hop gateway and source
 hint), DNS, redirect-gateway, a `configured` one-shot, a periodic `stats`
 callback, and a `socket_created` hook. The default implementation shells out to
 `ip(8)`; on Windows (`platform_win.c`) it uses the IP Helper API on the
-ovpn-dco adapter libdco opened, with on-link routes, as the driver picks the
-peer for a packet itself, and clears what a previous run left on the
-adapter the first time it touches it. Managed-tun mode (`--tun-fd`,
+ovpn-dco adapter libdco opened, with pushed routes via the server's VPN
+address (so Windows picks that server's address as the source), and clears
+what a previous run left on the adapter the first time it touches it.
+
+DNS and `redirect-gateway` change the whole system, so on Windows a service
+applies them (NRPT rules, the default route through the tunnel, a route
+keeping the server outside it) and takes them away again, also when uvpn
+dies. uvpn reports each pulled server's settings once its addresses and
+routes are in place, through `server_up` and `server_down`, as one line
+each on its output:
+
+```
+uvpn-event: server-up name=NAME remote=ADDR gw4=ADDR gw6=ADDR redirect=4,6 dns=ADDR,ADDR domains=DOMAIN,DOMAIN
+uvpn-event: server-down name=NAME
+```
+
+`remote` is the server's transport address; `gw4`/`gw6` its VPN addresses,
+the next hop for a redirect; `domains` the ones its DNS servers are for
+(none: all names). A field without a value is empty (`gw6=`).
+
+Managed-tun mode (`--tun-fd`,
 selected by an Android-style embedder) swaps in an implementation that
 reports configuration via log lines instead of touching the host, and forces
 the udco backend over the embedder's fd.

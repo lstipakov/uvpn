@@ -901,6 +901,37 @@ static void report_server_info(struct session *sess)
 	platform->server_info(sess->peer_name, addr, routes, dns);
 }
 
+/* Report a pulled server's DNS and redirect-gateway to a platform that
+ * applies them itself (platform->server_up)
+ */
+static void report_server_up(struct session *sess)
+{
+	const char *dns[MAX_PUSHED_DNS + 1];
+	const char *domains[MAX_PUSHED_DOMAINS + 1];
+	struct server_config c = {
+		.name = sess->peer_name,
+		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
+		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
+		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
+		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
+		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
+		.dns = dns,
+		.domains = domains,
+	};
+	int i;
+
+	if (!platform->server_up || !sess->cfg.pull || !sess->cfg.is_initiator)
+		return;
+	for (i = 0; i < sess->pushed_dns_count; i++)
+		dns[i] = sess->pushed_dns[i];
+	dns[i] = NULL;
+	for (i = 0; i < sess->pushed_domain_count; i++)
+		domains[i] = sess->pushed_domains[i];
+	domains[i] = NULL;
+	platform->server_up(&c);
+	sess->server_up_sent = true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Key installation into DCO                                            */
 /* ------------------------------------------------------------------ */
@@ -1106,7 +1137,8 @@ static int install_keys(struct session *sess)
 	bool rg6 = sess->redirect_gw6 && sess->addr6_pushed;
 
 	if (rg4 || rg6) {
-		platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
+		if (platform->redirect_gateway)
+			platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
 		if (rg4) {
 			struct in_addr any4 = { 0 };
 
@@ -1127,6 +1159,7 @@ static int install_keys(struct session *sess)
 	 */
 	if (!sess->configured_reported) {
 		report_server_info(sess);
+		report_server_up(sess);
 		platform->configured(sess->cfg.ifname);
 		sess->configured_reported = true;
 	}
@@ -1332,7 +1365,8 @@ static void pull_add_dns(struct session *sess, const char *spec)
 	if (sess->pushed_dns_count < MAX_PUSHED_DNS)
 		snprintf(sess->pushed_dns[sess->pushed_dns_count++],
 			 INET6_ADDRSTRLEN, "%.*s", INET6_ADDRSTRLEN - 1, addr);
-	platform->dns_add(addr);
+	if (platform->dns_add)
+		platform->dns_add(addr);
 }
 
 static int apply_push_reply(struct session *sess, char *opts)
@@ -1482,6 +1516,32 @@ static int apply_push_reply(struct session *sess, char *opts)
 			   !strncmp(o, "dhcp-option DNS6 ", 17)) {
 			pull_add_dns(sess, o + (o[15] == ' ' ? 16 : 17));
 		} else if (!strncmp(o, "dns server ", 11) &&
+			   strstr(o, " resolve-domains ")) {
+			/* "dns server PRIO resolve-domains D ..." */
+			char list[512];
+			char *save = NULL;
+
+			snprintf(list, sizeof(list), "%s",
+				 strstr(o, " resolve-domains ") + 17);
+			for (char *d = strtok_r(list, " ", &save); d;
+			     d = strtok_r(NULL, " ", &save)) {
+				if (strspn(d, "abcdefghijklmnopqrstuvwxyz"
+					      "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+					      "0123456789.-_") != strlen(d) ||
+				    strlen(d) >= sizeof(sess->pushed_domains[0]) ||
+				    sess->pushed_domain_count >=
+					    MAX_PUSHED_DOMAINS) {
+					plogmsg(sess->peer_name,
+						"pull: ignoring DNS domain '%s'\n",
+						d);
+					continue;
+				}
+				snprintf(sess->pushed_domains
+						 [sess->pushed_domain_count++],
+					 sizeof(sess->pushed_domains[0]), "%s",
+					 d);
+			}
+		} else if (!strncmp(o, "dns server ", 11) &&
 			   strstr(o, " address ")) {
 			/* "dns server PRIO address A[:port] ..." (OpenVPN 2.7
 			 * --dns); the other dns server settings are ignored
@@ -1601,6 +1661,12 @@ void session_teardown(struct session *sess, bool from_kernel)
 		}
 		sess->state =
 			SESS_ERROR; /* also makes a repeated call a no-op */
+	}
+
+	/* before the routes and addresses the server's settings rely on go */
+	if (sess->server_up_sent) {
+		platform->server_down(sess->peer_name);
+		sess->server_up_sent = false;
 	}
 
 	if (sess->route4_installed) {

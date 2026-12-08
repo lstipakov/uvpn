@@ -134,8 +134,10 @@ Run `uvpn.exe --config node.conf` from an elevated prompt. uvpn does not
 create an adapter: it opens an existing ovpn-dco adapter, the one `dev`
 names (friendly name or GUID) or, without `dev`, the first one no other
 process is using, so leave `dev uvpn0` out of a config written for Linux.
-Addresses, routes and DNS servers are set on the adapter through the IP
-Helper API, and cleared when it is next opened. Ctrl+C stops uvpn.
+Addresses and routes are set on the adapter through the IP Helper API, and
+cleared when it is next opened. DNS and `redirect-gateway` are left to a
+service (such as uvpn-windows), which uvpn tells what each server pushed
+(see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). Ctrl+C stops uvpn.
 
 Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
 the userspace backend.

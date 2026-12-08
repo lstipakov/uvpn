@@ -13,6 +13,9 @@ int win_addr_del(const char *ifname, const char *addr, int prefix);
 int win_route_add(const char *ifname, const char *dst, int prefix,
 		  const char *gateway, const char *src);
 int win_route_del(const char *ifname, const char *dst, int prefix);
-void win_dns_add(const char *addr);
+
+struct server_config;
+void win_server_up(const struct server_config *c);
+void win_server_down(const char *name);
 
 #endif /* UVPN_PLATFORM_WIN_H */

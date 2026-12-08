@@ -5,8 +5,9 @@
  * What platform.c does with ip(8) on Linux, done here on the ovpn-dco
  * adapter libdco opened, which is named by its friendly name
  * (ldco_get_ifname()): addresses with CreateUnicastIpAddressEntry(),
- * routes with CreateIpForwardEntry2(), DNS servers with
- * SetInterfaceDnsSettings().
+ * routes with CreateIpForwardEntry2().  DNS and redirect-gateway are left
+ * to a service, which uvpn tells what each server pushed (see the end of
+ * this file).
  *
  * The adapter has no link layer, and ovpn-dco-win picks the peer for a
  * packet itself, by the peer's VPN address or an iroute (ldco_route_add()).
@@ -26,6 +27,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "platform.h"
 #include "platform_win.h"
 
 static void adapter_first_use(const NET_LUID *luid);
@@ -73,11 +75,9 @@ static int failed(const char *what, const char *addr, int prefix,
 /* Link and addresses                                                   */
 /* ------------------------------------------------------------------ */
 
-/* The adapter: what dns_add(), which takes no interface, configures */
-static NET_LUID dns_luid;
-static bool dns_luid_set;
-
-static void dns_reset(void);
+/* The adapter in use, which adapter_first_use() has cleared */
+static NET_LUID used_luid;
+static bool used_luid_set;
 
 /*
  * On Linux the ovpn interface dies with the process, and its addresses
@@ -115,12 +115,11 @@ static void adapter_flush(const NET_LUID *luid)
 
 static void adapter_first_use(const NET_LUID *luid)
 {
-	if (dns_luid_set && dns_luid.Value == luid->Value)
+	if (used_luid_set && used_luid.Value == luid->Value)
 		return;
-	dns_luid = *luid;
-	dns_luid_set = true;
+	used_luid = *luid;
+	used_luid_set = true;
 	adapter_flush(luid);
-	dns_reset();
 }
 
 int win_link_up(const char *ifname)
@@ -226,60 +225,60 @@ int win_route_del(const char *ifname, const char *dst, int prefix)
 }
 
 /* ------------------------------------------------------------------ */
-/* DNS                                                                  */
+/* Server settings, for the service                                     */
 /* ------------------------------------------------------------------ */
 
-/* The servers pushed so far, per family, as SetInterfaceDnsSettings()
- * takes them: comma-separated.
+/*
+ * DNS and redirect-gateway change the whole system, so a service applies
+ * them (NRPT rules, half routes, a route keeping the server outside the
+ * tunnel) and takes them away again, also when uvpn dies.  uvpn reports a
+ * pulled server's settings as one line on its output:
+ *
+ *   uvpn-event: server-up name=NAME remote=ADDR gw4=ADDR gw6=ADDR
+ *               redirect=4,6 dns=ADDR,ADDR domains=DOMAIN,DOMAIN
+ *   uvpn-event: server-down name=NAME
+ *
+ * (server-up is one line).  A field without a value is empty: "gw6=".
+ * Values hold no spaces: addresses, domain names, and the server's name.
  */
-static WCHAR dns4[512], dns6[512];
 
-static DWORD dns_set(bool v6, const WCHAR *servers)
+static void list(char *buf, size_t len, const char *const *items)
 {
-	DNS_INTERFACE_SETTINGS s = {
-		.Version = DNS_INTERFACE_SETTINGS_VERSION1,
-		.Flags = DNS_SETTING_NAMESERVER | (v6 ? DNS_SETTING_IPV6 : 0),
-		.NameServer = (PWSTR)servers,
-	};
-	GUID guid;
-	DWORD err;
-
-	err = ConvertInterfaceLuidToGuid(&dns_luid, &guid);
-	if (err == NO_ERROR)
-		err = SetInterfaceDnsSettings(guid, &s);
-	return err;
+	buf[0] = '\0';
+	for (int i = 0; items[i]; i++)
+		snprintf(buf + strlen(buf), len - strlen(buf), "%s%s",
+			 i ? "," : "", items[i]);
 }
 
-static void dns_reset(void)
+void win_server_up(const struct server_config *c)
 {
-	dns4[0] = dns6[0] = L'\0';
-	dns_set(false, dns4);
-	dns_set(true, dns6);
-}
+	char remote[INET6_ADDRSTRLEN] = "";
+	char dns[512], domains[2048];
+	const struct sockaddr *sa = c->remote;
 
-void win_dns_add(const char *addr)
-{
-	SOCKADDR_INET a;
-	bool v6;
-	WCHAR *list;
-	size_t len;
-	DWORD err;
+	if (sa->sa_family == AF_INET) {
+		inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr,
+			  remote, sizeof(remote));
+	} else if (sa->sa_family == AF_INET6) {
+		const struct in6_addr *a =
+			&((const struct sockaddr_in6 *)sa)->sin6_addr;
 
-	if (!dns_luid_set || parse_addr(addr, &a) < 0)
-		return;
-	v6 = a.si_family == AF_INET6;
-	list = v6 ? dns6 : dns4;
-	len = wcslen(list);
-	if (len + strlen(addr) + 2 > ARRAYSIZE(dns4)) {
-		logmsg("uvpn: too many DNS servers, ignoring %s\n", addr);
-		return;
+		if (IN6_IS_ADDR_V4MAPPED(a))
+			inet_ntop(AF_INET, &a->s6_addr[12], remote,
+				  sizeof(remote));
+		else
+			inet_ntop(AF_INET6, a, remote, sizeof(remote));
 	}
-	swprintf(list + len, ARRAYSIZE(dns4) - len, L"%s%hs", len ? L"," : L"",
-		 addr);
-	err = dns_set(v6, list);
-	if (err != NO_ERROR)
-		logmsg("uvpn: failed: DNS server %s (error %lu)\n", addr,
-		       (unsigned long)err);
-	else
-		logmsg("uvpn: DNS server %s\n", addr);
+	list(dns, sizeof(dns), c->dns);
+	list(domains, sizeof(domains), c->domains);
+	logmsg("uvpn-event: server-up name=%s remote=%s gw4=%s gw6=%s redirect=%s%s%s dns=%s domains=%s\n",
+	       c->name, remote, c->gw4 ? c->gw4 : "", c->gw6 ? c->gw6 : "",
+	       c->redirect4 ? "4" : "",
+	       c->redirect4 && c->redirect6 ? "," : "",
+	       c->redirect6 ? "6" : "", dns, domains);
+}
+
+void win_server_down(const char *name)
+{
+	logmsg("uvpn-event: server-down name=%s\n", name);
 }
