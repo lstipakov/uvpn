@@ -956,6 +956,7 @@ static int report_server_up(struct session *sess)
 	const char *domains[MAX_PUSHED_DNS + 1];
 	struct server_config c = {
 		.name = sess->peer_name,
+		.peer = sess->cfg.peer,
 		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
 		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
 		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
@@ -1833,7 +1834,7 @@ void session_teardown(struct session *sess, bool from_kernel)
 
 	/* before the routes and addresses the server's settings rely on go */
 	if (sess->server_up_sent && platform->server_down) {
-		platform->server_down(sess->peer_name);
+		platform->server_down(sess->peer_name, sess->cfg.peer);
 		sess->server_up_sent = false;
 	}
 
@@ -2533,7 +2534,8 @@ static void handle_pull_messages(struct session *sess)
 					if (cr)
 						sess->cr_pending = true;
 					if (!sess->auth_pending_reported &&
-					    platform->auth_pending) {
+					    (platform->auth_pending ||
+					     platform->auth_pending_peer)) {
 						/* Stock sends AUTH_PENDING before
 						 * INFO_PRE, so pending_auth_until is
 						 * already set; fall back to the default
@@ -2545,8 +2547,15 @@ static void handle_pull_messages(struct session *sess)
 								 - nowt)
 						    : UVPN_AUTH_PENDING_DEFAULT;
 
-						platform->auth_pending(sess->peer_name,
-								       extra, tsecs);
+						if (platform->auth_pending_peer)
+							platform->auth_pending_peer(
+								sess->peer_name,
+								sess->cfg.peer,
+								extra, tsecs);
+						else
+							platform->auth_pending(
+								sess->peer_name,
+								extra, tsecs);
 						sess->auth_pending_reported = true;
 					}
 				} else {

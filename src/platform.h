@@ -37,6 +37,7 @@ struct sockaddr;
  */
 struct server_config {
 	const char *name; /* the server's display name, as in the logs */
+	const char *peer; /* the peer it is a remote of (struct peer_status) */
 	/* its transport address, to keep outside a redirect */
 	const struct sockaddr *remote;
 	/* the server's VPN addresses, the next hop of a redirect; NULL when
@@ -54,6 +55,28 @@ struct server_config {
 	 */
 	const char *const *dns;
 	const char *const *dns_domains;
+};
+
+/* The state of one peer of the profile, for platform_ops.peer_state() */
+struct peer_status {
+	/* its <peer> name; "profile" for the profile's own server; the
+	 * remote's "host:port" for a mesh remote given outside a <peer>
+	 */
+	const char *peer;
+	bool server; /* a server we pull from, else a mesh peer */
+	/* "connecting", "up", "down", "waiting" or "removed" */
+	const char *state;
+	/* the remote in use ("host:port", as configured) and "udp"/"tcp";
+	 * NULL when none
+	 */
+	const char *remote;
+	const char *proto;
+	const struct sockaddr *addr; /* what it resolved to; NULL if unknown */
+	const char *vpn4, *vpn6; /* in "up": its VPN addresses, or NULL */
+	/* in "down": seconds to the next attempt; -1 for a peer that
+	 * cannot be used, left out at start
+	 */
+	int retry;
 };
 
 struct platform_ops {
@@ -124,16 +147,32 @@ struct platform_ops {
 	 */
 	void (*auth_pending)(const char *peer, const char *extra,
 			     unsigned timeout_secs);
+	/* Optional, used instead of auth_pending() when set: the same with
+	 * the session's name first and the peer it is a remote of, as in
+	 * struct peer_status (NULL when none)
+	 */
+	void (*auth_pending_peer)(const char *name, const char *peer,
+				  const char *extra, unsigned timeout_secs);
 
 	/* Optional, for a system service that applies DNS and redirect-gateway
 	 * itself: a pulled server's settings, once its addresses and routes
 	 * are in place, and the end of that server's session (by name), if
 	 * server_up() succeeded for it.  server_up() returns 0, or -1 when
 	 * the settings could not be applied (it undoes what it applied): the
-	 * session then fails.
+	 * session then fails.  @peer as in struct peer_status;
+	 * NULL for a session that is not a remote's.
 	 */
 	int (*server_up)(const struct server_config *c);
-	void (*server_down)(const char *name);
+	void (*server_down)(const char *name, const char *peer);
+
+	/* Optional, for a GUI: a peer's state changed (at start, each peer
+	 * of the profile once, in order), and its share of stats(), sent
+	 * right after it for each peer that is up
+	 */
+	void (*peer_state)(const struct peer_status *p);
+	void (*peer_stats)(const char *peer, uint64_t rx_bytes,
+			   uint64_t tx_bytes, uint64_t rx_pkts,
+			   uint64_t tx_pkts);
 };
 
 /* The active table; never NULL (defaults to the "ip" ops). */
