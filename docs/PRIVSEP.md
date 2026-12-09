@@ -62,6 +62,16 @@ with a low integrity label).
 
 The helper never accepts a file path or a command from uvpn.
 
+**The profile** reaches uvpn only through `--config-handle`, and uvpn
+opens nothing else for it. In a profile read that way it refuses every
+option that names a file: `config` (also in a `<peer>`), the one-line
+forms of `ca`, `cert`, `key`, `tls-crypt` and `tls-crypt-v2`, and
+`auth-user-pass FILE`. Their contents go inline instead. It also
+refuses `tun-fd`, which is an embedder's. An inline block ends at a
+line that is `</tag>`, with nothing after it but blanks; anything else
+on that line is an error, not an option. The helper also checks the
+profile before it starts uvpn, as a second line of defence.
+
 **The adapter** is persistent: the installer creates it once, and the
 helper uses that one adapter. It clears the adapter's addresses before
 starting uvpn (another VPN client may have left some). At teardown it
