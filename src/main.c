@@ -403,6 +403,21 @@ static void failover_kick(struct app_ctx *ctx)
 	}
 }
 
+/* How long the main loop may wait: not at all while a remote is due */
+static int loop_timeout_ms(const struct app_ctx *ctx)
+{
+	time_t now = now_secs();
+
+	for (int i = 0; i < MAX_REMOTES; i++) {
+		const struct remote_slot *rs = &ctx->remotes[i];
+
+		if (rs->used && rs->slot < 0 && rs->retry_at != 0 &&
+		    now >= rs->retry_at)
+			return 0;
+	}
+	return 1000;
+}
+
 /* remote-random: shuffle the remotes of the peer @group at start, before
  * any has a socket
  */
@@ -1825,7 +1840,7 @@ static int loop_wait_win(struct app_ctx *ctx)
 		helper_i = n;
 		h[n++] = helper_wait_handle();
 	}
-	w = WaitForMultipleObjects(n, h, FALSE, 1000);
+	w = WaitForMultipleObjects(n, h, FALSE, loop_timeout_ms(ctx));
 
 	if (w == WAIT_FAILED) {
 		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
@@ -2235,7 +2250,7 @@ static int uvpn_run(int argc, char **argv)
 			stdin_idx = nfds++;
 		}
 
-		int n = poll(fds, (nfds_t)nfds, 1000 /* 1-second tick */);
+		int n = poll(fds, (nfds_t)nfds, loop_timeout_ms(&ctx));
 
 		if (n < 0) {
 			if (errno == EINTR)
