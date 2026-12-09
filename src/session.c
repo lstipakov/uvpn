@@ -1574,6 +1574,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 	for (char *o = strtok_r(opts, ",", &save); o;
 	     o = strtok_r(NULL, ",", &save)) {
 		bool handled = true;
+		const char *why = " (unsupported — ignored)";
 
 		if (!strncmp(o, "ifconfig ", 9)) {
 			if (sscanf(o + 9, "%63s %63s", ip, mask) != 2)
@@ -1719,6 +1720,10 @@ static int apply_push_reply(struct session *sess, char *opts)
 			sess->redirect_gw4 = strstr(o, "!ipv4") == NULL;
 			if (strstr(o, "ipv6"))
 				sess->redirect_gw6 = true;
+		} else if (!strcmp(o, "block-outside-dns")) {
+			/* see the profile option (config.c) */
+			handled = false;
+			why = " (ignored)";
 		} else {
 			handled = false;
 		}
@@ -1734,7 +1739,7 @@ static int apply_push_reply(struct session *sess, char *opts)
 				"pull: server pushed 'auth-token [redacted]'\n");
 		else
 			plogmsg(sess->peer_name, "pull: server pushed '%s'%s\n",
-				o, handled ? "" : " (unsupported — ignored)");
+				o, handled ? "" : why);
 	}
 
 	if (!got_peer_id || !got_ekm || (!ip[0] && !ip6[0])) {
