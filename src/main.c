@@ -1833,10 +1833,12 @@ static int loop_wait_win(struct app_ctx *ctx)
 	}
 	if (w == WAIT_OBJECT_0)
 		ldco_process_events(ctx->dco);
-	else if (helper_i && w == WAIT_OBJECT_0 + helper_i) {
-		if (helper_process())
-			g_stop = 1; /* ev=shutdown, or the helper is gone */
-	}
+	/* Every tick, not only when the channel signals: a shutdown that came
+	 * while a request waited for its reply (at startup) was taken then,
+	 * and the channel will not signal for it again.
+	 */
+	if (helper_i && helper_process())
+		g_stop = 1; /* ev=shutdown, or the helper is gone */
 
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
@@ -2124,6 +2126,14 @@ static int uvpn_run(int argc, char **argv)
 	}
 
 	/* (tls-crypt keys were loaded with the remote table, above.) */
+
+#ifdef _WIN32
+	/* A shutdown a startup request took while waiting for its reply */
+	if (a.helper && helper_process()) {
+		logmsg("uvpn: stopping before the tunnel comes up\n");
+		goto err_pull;
+	}
+#endif
 
 	/* Local VPN address + link up (per-peer routes come later) */
 	if (configure_local_tun(&a) < 0)
