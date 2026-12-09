@@ -50,6 +50,35 @@
 #define OPT_UNKNOWN (-2)
 
 /*
+ * Set while the profile from --config-handle is read: the helper opened it
+ * for uvpn and checked it, and nothing in it may make uvpn open a file or
+ * take a descriptor of its own (see docs/PRIVSEP.md).
+ */
+static bool handle_profile;
+
+/* Does option @opt with argument @val (or "") name a file?  The one-line
+ * forms of these do (tls-crypt: or is a key in base64, but a file is tried
+ * first).
+ */
+static bool names_file(const char *opt, const char *val)
+{
+	return !strcmp(opt, "cert") || !strcmp(opt, "key") ||
+	       !strcmp(opt, "ca") || !strcmp(opt, "tls-crypt") ||
+	       !strcmp(opt, "tls-crypt-v2") ||
+	       (!strcmp(opt, "auth-user-pass") && *val);
+}
+
+/* For an option that names a file, where a profile from the helper has
+ * it: refuse it.  @what is the block it is in, or NULL.  Returns -1.
+ */
+static int refuse_in_handle_profile(const char *what, const char *dir)
+{
+	logmsg("config: %s%s'%s FILE' is not allowed in a profile from the helper: give it inline\n",
+	       what ? what : "", what ? ": " : "", dir);
+	return -1;
+}
+
+/*
  * Find the closing line of the inline block <@tag> whose content starts at
  * @content: a line that is "</tag>", with nothing around it but blanks.
  * Stock ignores the rest of that line; uvpn must not parse it as an option
@@ -340,6 +369,16 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 			return -1;                                             \
 		}                                                              \
 	} while (0)
+
+	if (handle_profile) {
+		if (!strcmp(opt, "tun-fd")) {
+			logmsg("config: 'tun-fd' is not allowed in a profile from the helper\n");
+			return -1;
+		}
+		if (!strcmp(opt, "config") ||
+		    names_file(opt, nrest ? rest[0] : ""))
+			return refuse_in_handle_profile(NULL, opt);
+	}
 
 	if (!strcmp(opt, "config")) {
 		NEED(1);
@@ -825,6 +864,13 @@ static int store_inline(struct args *a, const char *tag, char *content)
 					val++;
 			}
 
+			if (handle_profile && names_file(l, val)) {
+				char what[16];
+
+				snprintf(what, sizeof(what), "<%s>", tag);
+				return refuse_in_handle_profile(what, l);
+			}
+
 			if (!strcmp(l, "remote")) {
 				if (cc->remote_count >= MAX_ALTS) {
 					logmsg("config: <%s>: too many remotes (max %d)\n",
@@ -976,8 +1022,14 @@ static int config_load_handle(const char *s, struct args *a, int depth)
 		return -1;
 	}
 	char *buf = config_read_fp(fp, "config-handle", a);
+	int r;
 
-	return buf ? config_load_buf(buf, "config-handle", a, depth) : -1;
+	if (!buf)
+		return -1;
+	handle_profile = true;
+	r = config_load_buf(buf, "config-handle", a, depth);
+	handle_profile = false;
+	return r;
 }
 #endif
 
