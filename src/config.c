@@ -51,6 +51,23 @@
 #define OPT_UNKNOWN (-2)
 
 /*
+ * Set while the profile from --config-handle is read: the helper opened it
+ * for uvpn and checked it, and nothing in it may make uvpn open a file or
+ * take a descriptor of its own (see docs/PRIVSEP.md).
+ */
+static bool handle_profile;
+
+/* For an option that names a file, where a profile from the helper has
+ * it: refuse it.  @what is the block it is in, or NULL.  Returns -1.
+ */
+static int refuse_in_handle_profile(const char *what, const char *dir)
+{
+	logmsg("config: %s%s'%s FILE' is not allowed in a profile from the helper: give it inline\n",
+	       what ? what : "", what ? ": " : "", dir);
+	return -1;
+}
+
+/*
  * Find the closing line of the inline block <@tag> whose content starts at
  * @content: a line that is "</tag>", with nothing after it but blanks.
  * Stock OpenVPN ignores the rest of that line; uvpn must not parse it as
@@ -332,6 +349,8 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 
 	if (!strcmp(opt, "config")) {
 		NEED(1);
+		if (handle_profile)
+			return refuse_in_handle_profile(NULL, opt);
 		if (config_load_depth(rest[0], a, depth + 1) < 0)
 			return -1;
 		return 1;
@@ -451,6 +470,8 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		 * inline (<auth-user-pass> block) or injected by an embedder
 		 */
 		if (nrest >= 1) {
+			if (handle_profile)
+				return refuse_in_handle_profile(NULL, opt);
 			a->conn.auth_user_pass_file = rest[0];
 			return 1;
 		}
@@ -489,6 +510,10 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		 * libdco backend.  See struct platform_ops.
 		 */
 		NEED(1);
+		if (handle_profile) {
+			logmsg("config: 'tun-fd' is not allowed in a profile from the helper\n");
+			return -1;
+		}
 		a->tun_fd = atoi(rest[0]);
 		return 1;
 	} else if (!strcmp(opt, "redirect-gateway") ||
@@ -745,6 +770,18 @@ static int conn_item(struct conn_cfg *c, const char *what, const char *tag,
 		return 0;
 	}
 
+	/* the one-line forms of these name a file (tls-crypt: or is a key
+	 * in base64, but a file is tried first)
+	 */
+	if (handle_profile &&
+	    (!strcmp(dir, "cert") || !strcmp(dir, "key") ||
+	     !strcmp(dir, "ca") || !strcmp(dir, "tls-crypt") ||
+	     !strcmp(dir, "tls-crypt-v2") ||
+	     (!strcmp(dir, "auth-user-pass") && *val)))
+		return refuse_in_handle_profile(strcmp(what, "config") ? what :
+									NULL,
+						dir);
+
 	if (!strcmp(dir, "proto")) {
 		if (parse_proto(val, &c->proto) < 0) {
 			logmsg("config: %s: unknown proto '%s'\n", what, val);
@@ -922,6 +959,8 @@ static int peer_item(struct peer_cfg *pe, const char *tag, char *dir,
 		return r ? parse_remote_val(val, "peer", r) : -1;
 	} else if (!strcmp(dir, "config")) {
 		/* a profile file: its settings are this peer's */
+		if (handle_profile)
+			return refuse_in_handle_profile("<peer>", dir);
 		if (depth + 1 >= MAX_CONFIG_DEPTH) {
 			logmsg("config: include depth limit reached at %s\n",
 			       val);
@@ -1148,8 +1187,14 @@ static int config_load_handle(const char *s, struct args *a, int depth)
 		return -1;
 	}
 	char *buf = config_read_fp(fp, "config-handle");
+	int r;
 
-	return buf ? config_load_buf(buf, "config-handle", a, depth) : -1;
+	if (!buf)
+		return -1;
+	handle_profile = true;
+	r = config_load_buf(buf, "config-handle", a, depth);
+	handle_profile = false;
+	return r;
 }
 #endif
 
