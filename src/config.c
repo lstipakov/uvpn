@@ -539,6 +539,12 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 				break; /* not a flag: the next option */
 		}
 		return consumed;
+	} else if (!strcmp(opt, "block-outside-dns")) {
+		/* Accepted for stock configs; uvpn-windows blocks DNS outside
+		 * the tunnel by itself on a full tunnel (docs/PRIVSEP.md)
+		 */
+		logmsg("config: ignoring block-outside-dns: DNS outside the tunnel is blocked on a full tunnel with all-names DNS\n");
+		return 0;
 	}
 
 	return OPT_UNKNOWN;

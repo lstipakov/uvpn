@@ -242,10 +242,23 @@ tunnel's own packets don't loop: it knows the address from
 |---|---|---|
 | `dns-set` | `name`, `server` (repeatable), `domain` (repeatable) | use these DNS servers, for these domains, or for everything if no domain is given |
 | `dns-clear` | `name` | undo `dns-set` for `name` |
+| `dns-block` | `name` | block DNS (port 53) outside the tunnel, held for `name` |
+| `dns-unblock` | `name` | undo `dns-block` for `name` |
 
 `name` identifies one pulled server, since one uvpn can pull from
-several. It is uvpn's label for the remote. The helper implements it
-with NRPT rules.
+several. It is uvpn's label for the remote. The helper implements
+`dns-set` with NRPT rules, and `dns-block` with WFP filters that block
+TCP and UDP port 53 on every interface but the session's. The filters
+stay on while any `name` has a block.
+
+uvpn blocks DNS outside the tunnel when everything goes through it: a
+`redirect-on` is in force, and some server's `dns-set` has no `domain`,
+so its servers are for all names. The system resolver then uses the
+tunnel already, and the block stops only applications that do their
+own DNS. uvpn sends `dns-block` for the server that owns the redirect,
+and `dns-unblock` as soon as either condition stops holding. There is
+no option for it. `block-outside-dns`, in a profile or pushed, is
+accepted and ignored.
 
 ### Notices
 
@@ -282,9 +295,9 @@ The prompt goes away when `notice-connected` or `notice-disconnected`
 arrives for the same `name`, or when `timeout` runs out.
 
 `notice-connected` follows the session's `addr-add`, `route-add`,
-`dns-set` and `redirect-on`. `notice-disconnected` follows its
-`dns-clear` and `redirect-off`, and precedes its `route-del` and
-`addr-del`. `notice-stats` comes every few seconds while data flows.
+`dns-set`, `redirect-on` and `dns-block`. `notice-disconnected` follows
+its `dns-clear`, `redirect-off` and `dns-unblock`, and precedes its
+`route-del` and `addr-del`. `notice-stats` comes every few seconds while data flows.
 
 ### Peers
 
@@ -365,9 +378,9 @@ terminates it.
 ## Teardown
 
 The helper keeps a record of every change it made for the session:
-addresses, routes, redirect and bypass routes, DNS. When the channel
-closes it undoes them and makes sure uvpn has exited. It leaves the
-adapter itself in place.
+addresses, routes, redirect and bypass routes, DNS and DNS blocks.
+When the channel closes it undoes them and makes sure uvpn has exited.
+It leaves the adapter itself in place.
 
 After a crash of its own, the helper cleans up when it next starts. It
 records the bypass routes in the registry
@@ -387,7 +400,8 @@ uvpn is assumed to be compromised. The helper checks every request:
   link-local. A route's gateway, if given, is inside a subnet assigned
   to the interface. At most 256 routes and 16 addresses per session.
 - **Remove only what this session added**: `addr-del`, `route-del`,
-  `dns-clear` and `redirect-off` fail with `ENOENT` for anything else.
+  `dns-clear`, `dns-unblock` and `redirect-off` fail with `ENOENT` for
+  anything else.
 - **redirect-on**: the helper cannot see uvpn's sockets, so it trusts
   `remote`, but only for bypass host routes: one per remote, at most 8,
   and only while redirect is on. The worst a compromised uvpn can do
@@ -403,11 +417,11 @@ uvpn is assumed to be compromised. The helper checks every request:
   not redirect is on. A server's own network, pushed as a route, would
   otherwise take the tunnel's packets. The worst is the same leak.
 - **DNS**: at most 8 servers and 8 domains per `name`, 8 `name`s per
-  session. Domains match `[A-Za-z0-9._-]+`. Servers are unicast
-  addresses.
+  session, shared by `dns-set` and `dns-block`. Domains match
+  `[A-Za-z0-9._-]+`. Servers are unicast addresses.
 - **Never**: a file path, a command, an interface name, or anything
   that changes system state outside the session's interface, its
-  routes and its DNS.
+  routes, its DNS and its DNS block.
 
 A compromised uvpn can still send this session's traffic anywhere it
 likes, and answer DNS for the domains it was given. It already could:
@@ -421,12 +435,13 @@ Without `--helper`, uvpn does it all itself, through its default
 and the test suite, keep working. On Windows that is the interface, its
 addresses and its routes. DNS and redirect-gateway change the whole
 system and are the helper's: without one, uvpn logs them and ignores
-them, as on Linux.
+them, as on Linux, and blocks no DNS.
 
 With `--helper`, uvpn swaps in the channel's table
 (`platform_use_helper()`). It implements the same hooks with the
 operations above: `server_up` and `server_down` become `dns-set`,
-`redirect-on` and their undoing, and the rest become the notices.
+`redirect-on`, `dns-block` and their undoing, and the rest become the
+notices.
 
 ## Linux: a systemd unit
 

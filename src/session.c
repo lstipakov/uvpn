@@ -1607,6 +1607,10 @@ static int apply_push_reply(struct session *sess, char *opts)
 			sess->redirect_gw4 = strstr(o, "!ipv4") == NULL;
 			if (strstr(o, "ipv6"))
 				sess->redirect_gw6 = true;
+		} else if (!strcmp(o, "block-outside-dns")) {
+			/* see the profile option (config.c) */
+			handled = false;
+			why = " (ignored: DNS outside the tunnel is blocked on a full tunnel with all-names DNS)";
 		} else {
 			handled = false;
 		}

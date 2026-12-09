@@ -152,7 +152,9 @@ process is using, so leave `dev uvpn0` out of a config written for Linux.
 Addresses and routes are set on the adapter through the IP Helper API, and
 cleared when it is next opened. DNS and `redirect-gateway` are logged and
 ignored: uvpn-windows' service applies them when it runs uvpn as its
-helper (see [docs/PRIVSEP.md](docs/PRIVSEP.md)). Ctrl+C stops uvpn.
+helper (see [docs/PRIVSEP.md](docs/PRIVSEP.md)). There, when all traffic
+goes through the tunnel and its DNS is for all names, DNS outside the
+tunnel is blocked; `block-outside-dns` is accepted and ignored. Ctrl+C stops uvpn.
 
 Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
 the userspace backend.

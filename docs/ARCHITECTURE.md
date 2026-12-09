@@ -589,17 +589,18 @@ address (so Windows picks that server's address as the source), and clears
 what a previous run left on the adapter the first time it touches it.
 
 DNS and `redirect-gateway` change the whole system, so on Windows
-uvpn-service applies them (NRPT rules, the default route through the
-tunnel, a route keeping the server outside it) and takes them away again,
-also when uvpn dies. It does so when it runs uvpn as its helper
-(`docs/PRIVSEP.md`): uvpn reports each pulled server's settings, once its
-addresses and routes are in place, through `server_up` and `server_down`,
-which the helper's table sends over the channel as `dns-set` and
-`redirect-on` and their undoing. `remote` is the server's transport
-address; `gw4`/`gw6` its VPN addresses, the next hop for a redirect;
-`domains` the ones its DNS servers are for (none: all names). Without the
-service, uvpn logs pushed DNS and redirect-gateway and ignores them, as on
-Linux.
+uvpn-service applies them (NRPT rules, the default route through the tunnel,
+a route keeping the server outside it, and with both a full tunnel and DNS
+for all names, WFP filters blocking port 53 outside the tunnel) and takes
+them away again, also when uvpn dies. It does so when it runs uvpn as its
+helper (`docs/PRIVSEP.md`): uvpn reports each pulled server's settings, once
+its addresses and routes are in place, through `server_up` and
+`server_down`, which the helper's table sends over the channel as `dns-set`,
+`redirect-on` and `dns-block` and their undoing. `remote` is the server's
+transport address; `gw4`/`gw6` its VPN addresses, the next hop for a
+redirect; `domains` the ones its DNS servers are for (none: all names).
+Without the service, uvpn logs pushed DNS and redirect-gateway and ignores
+them, as on Linux. `block-outside-dns` is accepted and ignored.
 
 Managed-tun mode (`--tun-fd`,
 selected by an Android-style embedder) swaps in an implementation that

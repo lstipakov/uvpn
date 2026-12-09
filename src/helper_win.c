@@ -43,7 +43,42 @@ static unsigned next_id = 1;
 
 /* What this process asked for, to undo it per server */
 static char dns_names[MAX_DNS_NAMES][128];
+/* those of dns_names whose servers are for all names (no domain) */
+static char dns_all_names[MAX_DNS_NAMES][128];
 static char redirect_owner[128];
+/* the name DNS outside the tunnel is blocked for; empty when not */
+static char block_name[128];
+
+/* Record @name in the first free slot of @names */
+static void name_add(char names[][128], const char *name)
+{
+	for (int i = 0; i < MAX_DNS_NAMES; i++) {
+		if (!names[i][0]) {
+			snprintf(names[i], sizeof(names[i]), "%s", name);
+			return;
+		}
+	}
+}
+
+/* Forget @name in @names; false when it was not there */
+static bool name_del(char names[][128], const char *name)
+{
+	for (int i = 0; i < MAX_DNS_NAMES; i++) {
+		if (names[i][0] && !strcmp(names[i], name)) {
+			names[i][0] = '\0';
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool names_any(char names[][128])
+{
+	for (int i = 0; i < MAX_DNS_NAMES; i++)
+		if (names[i][0])
+			return true;
+	return false;
+}
 
 static void channel_lost(DWORD err)
 {
@@ -312,6 +347,34 @@ static void remote_str(const struct sockaddr *sa, char *buf, size_t len)
 	}
 }
 
+/*
+ * Block DNS outside the tunnel while everything goes through it: a
+ * redirect-gateway is in force and some server's DNS is for all names.
+ * The system resolver then uses the tunnel already (NRPT), so the block
+ * stops only applications doing their own DNS: leaks.  The block is
+ * held under the redirect owner's name.
+ */
+static void block_update(void)
+{
+	bool want = redirect_owner[0] && names_any(dns_all_names);
+
+	if (want && !block_name[0]) {
+		m_start("dns-block");
+		m_add("name", "%s", redirect_owner);
+		if (m_send() == 0) {
+			snprintf(block_name, sizeof(block_name), "%s",
+				 redirect_owner);
+			logmsg("uvpn: blocking DNS outside the tunnel: full tunnel with all-names DNS\n");
+		}
+	} else if (!want && block_name[0]) {
+		m_start("dns-unblock");
+		m_add("name", "%s", block_name);
+		m_send();
+		block_name[0] = '\0';
+		logmsg("uvpn: unblocking DNS outside the tunnel: no longer a full tunnel with all-names DNS\n");
+	}
+}
+
 static void h_server_up(const struct server_config *c)
 {
 	char remote[INET6_ADDRSTRLEN];
@@ -326,14 +389,9 @@ static void h_server_up(const struct server_config *c)
 		for (int i = 0; c->domains[i]; i++)
 			m_add("domain", "%s", c->domains[i]);
 		if (m_send() == 0) {
-			for (int i = 0; i < MAX_DNS_NAMES; i++) {
-				if (!dns_names[i][0]) {
-					snprintf(dns_names[i],
-						 sizeof(dns_names[i]), "%s",
-						 c->name);
-					break;
-				}
-			}
+			name_add(dns_names, c->name);
+			if (!c->domains[0])
+				name_add(dns_all_names, c->name);
 		}
 	}
 
@@ -350,6 +408,8 @@ static void h_server_up(const struct server_config *c)
 			snprintf(redirect_owner, sizeof(redirect_owner), "%s",
 				 c->name);
 	}
+
+	block_update();
 
 	m_start("notice-connected");
 	m_add("name", "%s", c->name);
@@ -369,19 +429,18 @@ static void h_server_up(const struct server_config *c)
 
 static void h_server_down(const char *name, const char *peer)
 {
-	for (int i = 0; i < MAX_DNS_NAMES; i++) {
-		if (dns_names[i][0] && !strcmp(dns_names[i], name)) {
-			m_start("dns-clear");
-			m_add("name", "%s", name);
-			m_send();
-			dns_names[i][0] = '\0';
-		}
+	name_del(dns_all_names, name);
+	if (name_del(dns_names, name)) {
+		m_start("dns-clear");
+		m_add("name", "%s", name);
+		m_send();
 	}
 	if (redirect_owner[0] && !strcmp(redirect_owner, name)) {
 		m_start("redirect-off");
 		m_send();
 		redirect_owner[0] = '\0';
 	}
+	block_update();
 	m_start("notice-disconnected");
 	m_add("name", "%s", name);
 	if (peer)
