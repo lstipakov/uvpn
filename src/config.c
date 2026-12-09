@@ -50,6 +50,37 @@
  * error. */
 #define OPT_UNKNOWN (-2)
 
+/*
+ * Find the closing line of the inline block <@tag> whose content starts at
+ * @content: a line that is "</tag>", with nothing after it but blanks.
+ * Stock OpenVPN ignores the rest of that line; uvpn must not parse it as
+ * an option either, so trailing text is an error.  On success the content
+ * ends there and *@next is where parsing resumes.
+ *
+ * @return  0, -1 if there is no closing line, -2 if it has trailing text
+ */
+static int block_end(char *content, const char *tag, char **next)
+{
+	char closing[40];
+
+	snprintf(closing, sizeof(closing), "</%s>", tag);
+	for (char *q = content; (q = strstr(q, closing)) != NULL; q++) {
+		if (q != content && q[-1] != '\n')
+			continue;
+
+		char *r = q + strlen(closing);
+
+		while (*r == ' ' || *r == '\t')
+			r++;
+		if (*r && *r != '\n')
+			return -2;
+		*q = '\0';
+		*next = *r ? r + 1 : r;
+		return 0;
+	}
+	return -1;
+}
+
 void usage(const char *prog)
 {
 	logmsg(
@@ -584,9 +615,8 @@ static int block_next(char **pp, const char *what, char *tag, size_t tagsz,
 
 		if (l[0] == '<' && l[1] != '/' && l[ll - 1] == '>') {
 			size_t tl = ll - 2;
-			char closing[40];
 			char *content = p;
-			char *end = NULL;
+			int e;
 
 			if (tl == 0 || tl >= tagsz) {
 				logmsg("config: <%s>: bad tag\n", what);
@@ -594,23 +624,14 @@ static int block_next(char **pp, const char *what, char *tag, size_t tagsz,
 			}
 			memcpy(tag, l + 1, tl);
 			tag[tl] = '\0';
-			snprintf(closing, sizeof(closing), "</%s>", tag);
-			for (char *q = content; (q = strstr(q, closing)) != NULL;
-			     q++) {
-				if (q == content || q[-1] == '\n') {
-					end = q;
-					break;
-				}
-			}
-			if (!end) {
-				logmsg("config: <%s>: unterminated <%s> block\n",
+			e = block_end(content, tag, &p);
+			if (e < 0) {
+				logmsg(e == -2 ?
+				       "config: <%s>: text after </%s>\n" :
+				       "config: <%s>: unterminated <%s> block\n",
 				       what, tag);
 				return -1;
 			}
-			*end = '\0';
-			p = end + strlen(closing);
-			if (*p == '\n')
-				p++;
 			*dir = NULL;
 			*val = content;
 			*pp = p;
@@ -698,6 +719,14 @@ static int conn_item(struct conn_cfg *c, const char *what, const char *tag,
 		} else if (!strcmp(tag, "tls-crypt")) {
 			c->tls_crypt_inline = val;
 		} else if (!strcmp(tag, "tls-crypt-v2")) {
+			/* shares the one-line form's field, which is a file
+			 * unless it holds the key: so the key it must be
+			 */
+			if (!strstr(val, "-----BEGIN OpenVPN tls-crypt-v2 client key-----")) {
+				logmsg("config: %s: <tls-crypt-v2> holds no client key\n",
+				       what);
+				return -1;
+			}
 			c->tls_crypt_v2 = val;
 		} else if (!strcmp(tag, "peer-fingerprint")) {
 			/* one per line (OpenVPN 2.6 block form) */
@@ -1171,31 +1200,15 @@ static int config_load_buf(char *buf, const char *path, struct args *a,
 			tag[llen - 2] = '\0';
 
 			/* Content runs from the next line to the "</tag>" line */
-			char closing[40];
-
-			snprintf(closing, sizeof(closing), "</%s>", tag);
-
 			char *content = p;
-			char *end = NULL;
+			int e = block_end(content, tag, &p);
 
-			for (char *q = p; (q = strstr(q, closing)) != NULL;
-			     q++) {
-				if (q == content || q[-1] == '\n') {
-					end = q;
-					break;
-				}
-			}
-			if (!end) {
-				logmsg(
-					"%s:%d: unterminated <%s> block\n",
-					path, lineno, tag);
+			if (e < 0) {
+				logmsg(e == -2 ? "%s:%d: text after </%s>\n" :
+						 "%s:%d: unterminated <%s> block\n",
+				       path, lineno, tag);
 				return -1;
 			}
-
-			*end = '\0';
-			p = end + strlen(closing);
-			if (*p == '\n')
-				p++;
 			/* Count the block's lines for accurate error reporting */
 			for (char *q = content; *q; q++)
 				if (*q == '\n')
