@@ -615,10 +615,11 @@ address, VPN addresses, redirect-gateway, DNS servers and the domains they
 are for, once its addresses and routes are in place; `server_down` the end
 of its session. On Windows, uvpn-service is that service when it runs uvpn
 as its helper (`docs/PRIVSEP.md`): the helper's table sends them over the
-channel as `dns-set`, `redirect-on` and, with both a full tunnel and DNS for
-all names, `dns-block` (WFP filters blocking port 53 outside the tunnel),
-and their undoing. Without it, uvpn logs pushed DNS and redirect-gateway and
-ignores them, as on Linux. `block-outside-dns` is accepted and ignored.
+channel as `dns-set`, `redirect-on` and, with DNS for all names and either
+a full tunnel or `block-outside-dns`, `dns-block` (WFP filters blocking
+port 53 outside the tunnel), and their undoing. Without it, uvpn logs
+pushed DNS and redirect-gateway and ignores them, as on Linux, and
+`block-outside-dns` has no effect.
 
 Managed-tun mode (`--tun-fd`, selected by an Android-style embedder) swaps in
 an implementation that reports configuration via log lines instead of

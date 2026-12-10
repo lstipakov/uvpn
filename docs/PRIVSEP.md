@@ -260,14 +260,14 @@ helper implements `dns-set` with NRPT rules, and `dns-block` with WFP
 filters that block TCP and UDP port 53 on every interface but the
 session's. The filters stay on while any `name` has a block.
 
-uvpn blocks DNS outside the tunnel when everything goes through it: a
-`redirect-on` is in force, and some server's `dns-set` has no `domain`,
-so its servers are for all names. The system resolver then uses the
-tunnel already, and the block stops only applications that do their
-own DNS. uvpn sends `dns-block` for the server that owns the redirect,
-and `dns-unblock` as soon as either condition stops holding. There is
-no option for it. `block-outside-dns`, in a profile or pushed, is
-accepted and ignored.
+uvpn blocks DNS outside the tunnel when all names go through it: some
+server's `dns-set` has no `domain`, so its servers are for all names,
+and either a `redirect-on` is in force or that server asked for it with
+`block-outside-dns`, in the profile or pushed. The system resolver then
+uses the tunnel already, and the block stops only applications that do
+their own DNS. uvpn sends `dns-block` for the server that owns the
+redirect, or else the first that asked, and `dns-unblock` as soon as
+neither holds.
 
 ### Notices
 
@@ -437,9 +437,8 @@ uvpn is assumed to be compromised. The helper checks every request:
   or of their family while `redirect-on` is on. So DNS goes only into
   the tunnel; uvpn leaves out, with a warning, a pushed server that is
   outside it.
-- **dns-block** only while this session's `redirect-on` is on and one
-  of its `dns-set`s has no `domain`: when everything goes through the
-  tunnel already.
+- **dns-block** only while one of this session's `dns-set`s has no
+  `domain`: when all names go through the tunnel already.
 - **Never**: a file path, a command, an interface name, or anything
   that changes system state outside the session's interface, its
   routes, its DNS and its DNS block.

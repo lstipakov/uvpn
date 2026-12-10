@@ -150,6 +150,7 @@ struct args {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* for a platform's server_up() */
 	int tun_fd; /* >= 0: externally-owned tun fd (managed-tun mode) */
 	/* --auth-user-pass was given on the command line (strict: it then
 	 * requires --pull; from a config file it is ignored with a warning)

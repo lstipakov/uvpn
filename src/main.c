@@ -962,6 +962,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		.pull = rs != NULL,
 		.redirect_gw4 = ctx->args->redirect_gw4,
 		.redirect_gw6 = ctx->args->redirect_gw6,
+		.block_outside_dns = ctx->args->block_outside_dns,
 		/* credentials go to a server we pull from, nobody else */
 		.auth_user = rs && rs->auth_user[0] ? rs->auth_user : NULL,
 		.auth_pass = rs && rs->auth_user[0] ? rs->auth_pass : NULL,
@@ -2111,6 +2112,9 @@ static int uvpn_run(int argc, char **argv)
 	    helper_attach(a.helper, helper_ifname, sizeof(helper_ifname)) < 0)
 		return 1;
 #endif
+	/* after the helper's attach: it is the platform then */
+	if (a.block_outside_dns && !platform->server_up)
+		logmsg("config: ignoring block-outside-dns\n");
 
 	/* Raw-key mode: validate every key up front so an unparseable key is
 	 * a clear startup error, not a handshake that silently never

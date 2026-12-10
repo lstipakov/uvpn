@@ -1029,6 +1029,7 @@ static int report_server_up(struct session *sess)
 		.addr6 = sess->addr6_pushed ? sess->pushed_addr6 : NULL,
 		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
 		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
+		.block_dns = sess->block_outside_dns,
 		.dns = dns,
 		.dns_domains = domains,
 	};
@@ -1797,8 +1798,11 @@ static int apply_push_reply(struct session *sess, char *opts)
 				sess->redirect_gw6 = true;
 		} else if (!strcmp(o, "block-outside-dns")) {
 			/* see the profile option (config.c) */
-			handled = false;
-			why = " (ignored)";
+			sess->block_outside_dns = true;
+			if (!platform->server_up) {
+				handled = false;
+				why = " (ignored)";
+			}
 		} else {
 			handled = false;
 		}
@@ -2283,6 +2287,7 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 	 */
 	sess->redirect_gw4 = cfg->redirect_gw4;
 	sess->redirect_gw6 = cfg->redirect_gw6;
+	sess->block_outside_dns = cfg->block_outside_dns;
 	sess->state = SESS_INIT;
 	sess->created_at = now_secs();
 	format_peer_name(sess);
