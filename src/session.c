@@ -35,11 +35,22 @@
 #include "rawkey.h"
 #include "session.h"
 
-/* The only key-exchange groups accepted: TLS 1.3 hybrid ML-KEM */
+/* The key-exchange groups accepted: TLS 1.3 hybrid ML-KEM only */
 #define TLS_PQ_GROUPS "X25519MLKEM768:SecP384r1MLKEM1024"
+/* Toward a server we pull from, plain X25519 too, for servers without
+ * ML-KEM.  TLS 1.3 authenticates the negotiation, so a server with ML-KEM
+ * still ends up on ML-KEM.
+ */
+#define TLS_PULL_GROUPS TLS_PQ_GROUPS ":X25519"
 
 /* Index used to attach the session pointer to the SSL_CTX */
 static int g_ssl_ctx_idx = -1;
+
+static const char *tls_groups(const struct session *sess)
+{
+	return sess->cfg.pull && sess->cfg.is_initiator ? TLS_PULL_GROUPS :
+							  TLS_PQ_GROUPS;
+}
 
 /*
  * Send one already-wrapped control packet to the peer.  UDP sends a datagram
@@ -1951,15 +1962,15 @@ int session_init(struct session *sess, const struct session_cfg *cfg)
 
 	SSL_CTX_set_ex_data(sess->ssl_ctx, g_ssl_ctx_idx, sess);
 
-	/* Post-quantum key exchange is mandatory, with no fallback: TLS 1.3,
-	 * hybrid ML-KEM groups only, and no session tickets so that every
-	 * handshake runs a full key exchange.
+	/* TLS 1.3, hybrid ML-KEM groups only (plus X25519 toward a server we
+	 * pull from), and no session tickets so that every handshake runs a
+	 * full key exchange.
 	 */
 	if (SSL_CTX_set_min_proto_version(sess->ssl_ctx, TLS1_3_VERSION) != 1 ||
-	    SSL_CTX_set1_groups_list(sess->ssl_ctx, TLS_PQ_GROUPS) != 1) {
+	    SSL_CTX_set1_groups_list(sess->ssl_ctx, tls_groups(sess)) != 1) {
 		plogmsg(sess->peer_name,
 			"TLS library cannot enforce TLS 1.3 with the groups %s\n",
-			TLS_PQ_GROUPS);
+			tls_groups(sess));
 		ERR_print_errors_fp(stderr);
 		goto err;
 	}
@@ -2239,11 +2250,12 @@ static const char *tls_group_name(SSL *ssl)
 	return name ? name : "unknown";
 }
 
-static bool tls_group_allowed(const char *name)
+/* Whether @name is one of the colon-separated @groups */
+static bool tls_group_in(const char *groups, const char *name)
 {
 	size_t n = strlen(name);
 
-	for (const char *p = TLS_PQ_GROUPS; *p;) {
+	for (const char *p = groups; *p;) {
 		size_t len = strcspn(p, ":");
 
 		if (len == n && !strncasecmp(p, name, n))
@@ -2288,15 +2300,22 @@ static void drive_state_machine(struct session *sess)
 				SSL_get_version(sess->ssl),
 				tls_group_name(sess->ssl));
 
-			/* The context only offers post-quantum groups; refuse
-			 * anything else should the library disagree.
+			/* Refuse a group the context did not offer, should
+			 * the library disagree.
 			 */
-			if (!tls_group_allowed(tls_group_name(sess->ssl))) {
+			const char *group = tls_group_name(sess->ssl);
+
+			if (!tls_group_in(tls_groups(sess), group)) {
 				plogmsg(sess->peer_name,
-					"rejected: key exchange is not post-quantum\n");
+					"rejected: key exchange %s was not offered\n",
+					group);
 				sess->state = SESS_ERROR;
 				return;
 			}
+			if (!tls_group_in(TLS_PQ_GROUPS, group))
+				plogmsg(sess->peer_name,
+					"WARNING: key exchange %s, no post-quantum protection\n",
+					group);
 
 			if (sess->cfg.is_initiator) {
 				/* The initiator writes key material first */

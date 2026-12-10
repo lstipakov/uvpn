@@ -151,10 +151,12 @@ arrive in.
 chunks of `MAX_PKT_SIZE - 128` so that after tls-crypt and framing overhead the
 datagram still fits under a 1500-MTU link.
 
-**Key exchange is post-quantum only**, with no fallback or opt-out: every
-session runs TLS 1.3 restricted to the hybrid ML-KEM groups `X25519MLKEM768`
-and `SecP384r1MLKEM1024` (`TLS_PQ_GROUPS` in `session.c`). Classical groups,
-the P-256 hybrid and TLS 1.2 are refused, session tickets are off so every
+**Key exchange is post-quantum first**: every session runs TLS 1.3 with the
+hybrid ML-KEM groups `X25519MLKEM768` and `SecP384r1MLKEM1024`
+(`TLS_PQ_GROUPS` in `session.c`). A session to a server uvpn pulls from also
+offers plain `X25519` after them (`TLS_PULL_GROUPS`), for servers without
+ML-KEM, and logs a warning when it is used. Other classical groups, the P-256
+hybrid and TLS 1.2 are refused, session tickets are off so every
 handshake runs a full key exchange, and the negotiated group is checked again
 once the handshake completes. Each handshake logs its TLS version and group.
 
