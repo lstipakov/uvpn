@@ -51,6 +51,27 @@ struct platform_peer {
 	uint64_t rx_bytes, tx_bytes; /* tunnel payload while UP */
 };
 
+struct sockaddr;
+
+/* What one pulled server pushed that is system policy rather than data
+ * plane, for platform_ops.server_up()
+ */
+struct server_config {
+	const char *name; /* the server's display name, as in the logs */
+	/* its transport address, to keep outside a redirect */
+	const struct sockaddr *remote;
+	/* its VPN addresses, the next hop of a redirect; NULL when none */
+	const char *gw4;
+	const char *gw6;
+	bool redirect4; /* redirect-gateway, per family */
+	bool redirect6;
+	/* DNS servers, NULL-terminated, and for each the space-separated
+	 * domains it is for ("": all names)
+	 */
+	const char *const *dns;
+	const char *const *dns_domains;
+};
+
 struct platform_ops {
 	/* bring the tunnel device up */
 	int (*link_up)(const char *ifname);
@@ -71,12 +92,12 @@ struct platform_ops {
 
 	/* a server-pushed DNS server, for the space-separated @domains, or
 	 * for all names when @domains is "" (no teardown counterpart: Linux
-	 * ops ignore it, an embedder's device dies with its fd)
+	 * ops ignore it, an embedder's device dies with its fd).  Optional.
 	 */
 	void (*dns_add)(const char *addr, const char *domains);
 
 	/* server pushed redirect-gateway: send the default route through the
-	 * tunnel for the requested families (@ipv4 and/or @ipv6)
+	 * tunnel for the requested families (@ipv4 and/or @ipv6).  Optional.
 	 */
 	void (*redirect_gateway)(const char *ifname, bool ipv4, bool ipv6);
 
@@ -137,6 +158,14 @@ struct platform_ops {
 	 */
 	void (*auth_pending)(const char *peer, const char *extra,
 			     unsigned timeout_secs);
+
+	/* Optional, for a system service that applies DNS and redirect-gateway
+	 * itself: a pulled server's settings, once its addresses and routes
+	 * are in place, and the end of that server's session (by name), if
+	 * server_up() was called for it.
+	 */
+	void (*server_up)(const struct server_config *c);
+	void (*server_down)(const char *name);
 };
 
 /* The active table; never NULL (defaults to the "ip" ops). */
