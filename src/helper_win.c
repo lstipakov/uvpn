@@ -49,6 +49,32 @@ static char dns_names[MAX_DNS_NAMES][128];
 /* those of dns_names whose servers are for all names (no domain) */
 static char dns_all_names[MAX_DNS_NAMES][128];
 static char redirect_owner[128];
+/* Servers that pushed redirect-gateway while another had it, in order:
+ * the first takes it over when the owner goes
+ */
+struct redirect_req {
+	char name[128];
+	char remote[INET6_ADDRSTRLEN];
+	char gw4[INET6_ADDRSTRLEN];
+	char gw6[INET6_ADDRSTRLEN];
+	bool v4, v6;
+};
+static struct redirect_req redirect_wait[MAX_DNS_NAMES];
+static int redirect_waiting;
+static struct redirect_req redirect_cur; /* the owner's */
+static bool quitting; /* helper_quitting() */
+
+/* Whether @a's families include all of @b's */
+static bool redirect_covers(const struct redirect_req *a,
+			    const struct redirect_req *b)
+{
+	return (!b->v4 || a->v4) && (!b->v6 || a->v6);
+}
+
+void helper_quitting(void)
+{
+	quitting = true;
+}
 /* the name DNS outside the tunnel is blocked for; empty when not */
 static char block_name[128];
 
@@ -473,6 +499,19 @@ static int block_update(void)
 	return 0;
 }
 
+static int redirect_on(const struct redirect_req *r)
+{
+	m_start("redirect-on");
+	m_add("remote", "%s", r->remote);
+	if (r->gw4[0])
+		m_add("gw4", "%s", r->gw4);
+	if (r->gw6[0])
+		m_add("gw6", "%s", r->gw6);
+	m_add("ipv4", "%d", r->v4);
+	m_add("ipv6", "%d", r->v6);
+	return m_send();
+}
+
 /* Undo what was applied for server @name */
 static void server_clear(const char *name)
 {
@@ -485,10 +524,46 @@ static void server_clear(const char *name)
 			dns_names[i][0] = '\0';
 		}
 	}
+	for (int i = 0; i < redirect_waiting; i++) {
+		if (!strcmp(redirect_wait[i].name, name)) {
+			memmove(&redirect_wait[i], &redirect_wait[i + 1],
+				(size_t)(--redirect_waiting - i) *
+					sizeof(redirect_wait[0]));
+			break;
+		}
+	}
 	if (redirect_owner[0] && !strcmp(redirect_owner, name)) {
 		m_start("redirect-off");
 		m_send();
 		redirect_owner[0] = '\0';
+		/* not at the end: every server goes then */
+		if (redirect_waiting && !quitting && !gone) {
+			struct redirect_req r = redirect_wait[0];
+
+			memmove(&redirect_wait[0], &redirect_wait[1],
+				(size_t)--redirect_waiting *
+					sizeof(redirect_wait[0]));
+			redirect_cur = r;
+			if (redirect_on(&r) == 0) {
+				snprintf(redirect_owner, sizeof(redirect_owner),
+					 "%s", r.name);
+				logmsg("uvpn: %s: takes over the redirect\n",
+				       r.name);
+			}
+			/* a server reported up must keep its full tunnel:
+			 * when one cannot, stop, and the helper undoes all
+			 */
+			for (int i = -1; !stop && i < redirect_waiting; i++) {
+				if (i < 0 ? !redirect_owner[0] :
+					    !redirect_covers(&redirect_cur,
+							     &redirect_wait[i])) {
+					logmsg("uvpn: %s: its redirect cannot be taken over, stopping\n",
+					       i < 0 ? r.name :
+						       redirect_wait[i].name);
+					stop = true;
+				}
+			}
+		}
 	}
 	block_update();
 }
@@ -503,18 +578,57 @@ static int h_server_up(const struct server_config *c)
 	remote_str(c->remote, remote, sizeof(remote));
 
 	/* first: the helper takes DNS servers the tunnel reaches */
-	if ((c->redirect4 || c->redirect6) && !redirect_owner[0]) {
-		m_start("redirect-on");
-		m_add("remote", "%s", remote);
-		if (c->gw4)
-			m_add("gw4", "%s", c->gw4);
-		if (c->gw6)
-			m_add("gw6", "%s", c->gw6);
-		m_add("ipv4", "%d", c->redirect4);
-		m_add("ipv6", "%d", c->redirect6);
-		if (m_send() < 0)
+	if (c->redirect4 || c->redirect6) {
+		struct redirect_req r = { .v4 = c->redirect4,
+					  .v6 = c->redirect6 };
+
+		snprintf(r.name, sizeof(r.name), "%s", c->name);
+		snprintf(r.remote, sizeof(r.remote), "%s", remote);
+		snprintf(r.gw4, sizeof(r.gw4), "%s", c->gw4 ? c->gw4 : "");
+		snprintf(r.gw6, sizeof(r.gw6), "%s", c->gw6 ? c->gw6 : "");
+		if (!redirect_owner[0]) {
+			if (redirect_on(&r) < 0)
+				goto fail;
+			snprintf(redirect_owner, sizeof(redirect_owner), "%s",
+				 c->name);
+			redirect_cur = r;
+		} else if (redirect_waiting == MAX_DNS_NAMES) {
+			logmsg("uvpn: %s: too many servers wait for the redirect\n",
+			       c->name);
 			goto fail;
-		snprintf(redirect_owner, sizeof(redirect_owner), "%s", c->name);
+		} else if (redirect_covers(&redirect_cur, &r)) {
+			redirect_wait[redirect_waiting++] = r;
+		} else if (redirect_covers(&r, &redirect_cur)) {
+			/* it covers more: it takes the redirect, the owner
+			 * waits first in line
+			 */
+			struct redirect_req old = redirect_cur;
+
+			m_start("redirect-off");
+			m_send();
+			if (redirect_on(&r) < 0) {
+				if (redirect_on(&old) < 0) {
+					logmsg("uvpn: %s: its redirect cannot be restored, stopping\n",
+					       old.name);
+					stop = true;
+				}
+				goto fail;
+			}
+			memmove(&redirect_wait[1], &redirect_wait[0],
+				(size_t)redirect_waiting++ *
+					sizeof(redirect_wait[0]));
+			redirect_wait[0] = old;
+			redirect_cur = r;
+			snprintf(redirect_owner, sizeof(redirect_owner), "%s",
+				 c->name);
+			logmsg("uvpn: %s: takes over the redirect from %s\n",
+			       c->name, old.name);
+		} else {
+			/* its traffic would stay outside the tunnel */
+			logmsg("uvpn: %s: %s holds the redirect, for other families\n",
+			       c->name, redirect_owner);
+			goto fail;
+		}
 	}
 
 	if (dns_set(c) < 0 || block_update() < 0)
