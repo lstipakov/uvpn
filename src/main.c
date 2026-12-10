@@ -2625,6 +2625,10 @@ static int uvpn_run(int argc, char **argv)
 
 	logmsg("uvpn: shutting down\n");
 	ctx.quitting = true;
+#ifdef _WIN32
+	if (a.helper)
+		helper_quitting();
+#endif
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		if (ctx.slots[i])
 			session_destroy(&ctx, i, false);
