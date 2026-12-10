@@ -223,7 +223,12 @@ gateway, so the tunnel's own packets don't loop. That is what
 
 uvpn sends `redirect-on` for the first pulled server that pushes
 redirect-gateway, and `redirect-off` when that server's session ends.
-Other servers' redirects are ignored meanwhile.
+Other servers that push it meanwhile wait, in order, if that redirect
+covers their families; one whose families include the owner's takes
+it over instead, and the owner waits first; any other fails. The first
+waiting gets a `redirect-on` of its own when the owner goes. When it cannot, or its families
+leave another waiting server uncovered, uvpn stops, so that no server
+stays up with its traffic outside the tunnel.
 
 `gw4` and `gw6` are the server's VPN addresses, the next hop through
 the tunnel: each is required for a family that is on.
