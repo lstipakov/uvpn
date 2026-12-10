@@ -27,9 +27,9 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <poll.h>
-#include <signal.h>
 #endif
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +47,7 @@
 #include "rawkey.h"
 #include "session.h"
 #include "tls_wrap.h"
+#include "win.h" /* empty except on Windows */
 #include "version.h" /* UVPN_GIT, generated at build time */
 
 #ifndef UVPN_VERSION
@@ -87,16 +88,38 @@ static volatile sig_atomic_t g_reload;
  */
 static int g_crresp_pipe[2] = { -1, -1 };
 
+#ifdef _WIN32
+static volatile LONG g_done; /* the run has cleaned up */
+
+/* Ctrl+C, Ctrl+Break, console close, logoff and shutdown all stop uvpn.
+ * Unlike a CRT signal() handler, this one stays: a second Ctrl+C during
+ * a slow shutdown does not kill the process before its cleanup.  Windows
+ * ends the process when the handler returns from a close, logoff or
+ * shutdown, so it waits for the cleanup then, for as long as Windows
+ * allows (5 seconds).
+ */
+static BOOL WINAPI on_console(DWORD type)
+{
+	g_stop = 1;
+	if (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT ||
+	    type == CTRL_SHUTDOWN_EVENT)
+		for (int i = 0; i < 45 && !g_done; i++)
+			Sleep(100);
+	return TRUE;
+}
+#else
 static void on_signal(int sig)
 {
-	if (sig == SIGHUP)
+	if (sig == SIGHUP) {
 		g_reload = 1; /* re-read config, diff, apply the delta */
-	else
-		g_stop = 1;
+		return;
+	}
+	g_stop = 1;
 	/* SIGHUP/SIGINT interrupt poll() with EINTR, so the loop notices the
 	 * flag on its next iteration without any extra wakeup machinery.
 	 */
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Remote endpoint resolution                                           */
@@ -525,7 +548,9 @@ static int tls_wrap_key_load_conn(const struct conn_cfg *c,
 /*
  * Fill @rs for the remote @r of the peer @pe: the peer's settings, or the
  * <connection>'s own (which already hold what it did not set itself), and
- * check them.  Returns 0, or -1 on a missing or bad setting (logged).
+ * check them.  Returns 0; 1 for a remote this platform cannot use, which
+ * is left out (an alternative, as in stock); or -1 on a missing or bad
+ * setting (logged).
  */
 static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 			const struct peer_cfg *pe, const struct remote_cfg *r)
@@ -548,6 +573,12 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 		snprintf(rs->group, sizeof(rs->group), "@%s", pe->name);
 	else
 		snprintf(rs->group, sizeof(rs->group), "%s", rs->label);
+#ifdef _WIN32 /* ovpn-dco-win carries UDP only */
+	if (rs->proto == UVPN_PROTO_TCP) {
+		plogmsg(rs->label, "TCP is not supported on Windows, skipping\n");
+		return 1;
+	}
+#endif
 	rs->slot = -1;
 	rs->backoff = BACKOFF_INITIAL;
 	rs->udp_sock = NULL;
@@ -1104,13 +1135,17 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 
 		for (int d = 0; d < pe->remote_count && !bad; d++) {
 			struct remote_slot *rs = &nr[nn];
-			if (nn >= MAX_REMOTES ||
-			    setup_remote(ctx, rs, pe, &pe->remotes[d]) < 0) {
+			int ret = nn < MAX_REMOTES ?
+					  setup_remote(ctx, rs, pe,
+						       &pe->remotes[d]) :
+					  -1;
+
+			if (ret != 0) { /* left out: unusable here, or bad */
 				if (nn < MAX_REMOTES) {
 					remote_free_creds(rs);
 					memset(rs, 0, sizeof(*rs));
 				}
-				bad = true;
+				bad = ret < 0;
 				continue;
 			}
 			rs->used = true;
@@ -1118,6 +1153,8 @@ static void apply_reload(struct app_ctx *ctx, int argc, char **argv)
 			rs->random = pe->remote_random;
 			nn++;
 		}
+		if (!bad && pe->remote_count && nn == first)
+			bad = true; /* none of its remotes can be used here */
 		if (bad) {
 			for (int j = first; j < nn; j++) {
 				remote_free_creds(&nr[j]);
@@ -1794,6 +1831,47 @@ static void reap_dead_conns(struct app_ctx *ctx)
 /* Main                                                                 */
 /* ------------------------------------------------------------------ */
 
+#ifdef _WIN32
+void uvpn_submit_cr_response(const char *text);
+
+/*
+ * One event-loop wait on Windows, in place of the poll() block in
+ * uvpn_run().  libdco's event handle covers the driver's events and every
+ * socket, so it is the one thing to wait on.  The crtext self-pipe cannot
+ * be waited on, so it is read every tick; while a challenge is pending, a
+ * thread feeds it the lines typed on stdin.
+ */
+static int loop_wait_win(struct app_ctx *ctx)
+{
+	DWORD w = WaitForSingleObject(ldco_get_wait_handle(ctx->dco),
+				      loop_timeout_ms(ctx));
+
+	if (w == WAIT_FAILED) {
+		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
+		return -1;
+	}
+	if (w == WAIT_OBJECT_0)
+		ldco_process_events(ctx->dco);
+
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (ctx->slots[i] && ctx->slots[i]->cr_pending)
+			win_stdin_lines(uvpn_submit_cr_response);
+
+	if (g_crresp_pipe[0] >= 0) {
+		char text[512];
+		ssize_t r = win_pipe_read(g_crresp_pipe[0], text,
+					  sizeof(text) - 1);
+
+		if (r > 0) {
+			text[r] = '\0';
+			deliver_cr_response(ctx, text);
+			OPENSSL_cleanse(text, sizeof(text));
+		}
+	}
+	return 0;
+}
+#endif
+
 static int uvpn_run(int argc, char **argv)
 {
 	struct args a;
@@ -1860,9 +1938,14 @@ static int uvpn_run(int argc, char **argv)
 		}
 	}
 
+#ifdef _WIN32
+	g_done = 0;
+	SetConsoleCtrlHandler(on_console, TRUE);
+#else
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	signal(SIGHUP, on_signal); /* re-read config + apply topology delta */
+#endif
 
 	if (a.tun_fd >= 0) {
 		/* Managed-tun mode: the embedder created (and configures)
@@ -1927,17 +2010,23 @@ static int uvpn_run(int argc, char **argv)
 
 		for (int j = 0; j < pe->remote_count && !bad; j++) {
 			struct remote_slot *rs = &ctx.remotes[ctx.remote_count];
+			int ret = setup_remote(&ctx, rs, pe, &pe->remotes[j]);
 
-			if (setup_remote(&ctx, rs, pe, &pe->remotes[j]) < 0) {
+			if (ret != 0) { /* left out: unusable here, or bad */
 				remote_free_creds(rs);
 				memset(rs, 0, sizeof(*rs));
-				bad = true;
+				bad = ret < 0;
 				continue;
 			}
 			rs->used = true;
 			rs->order = usable++;
 			rs->random = pe->remote_random;
 			ctx.remote_count++;
+		}
+		if (!bad && pe->remote_count && !usable) {
+			logmsg("uvpn: %s: none of its remotes can be used\n",
+			       pe->name ? pe->name : "peer");
+			bad = true;
 		}
 		/* One peer that cannot be used does not stop the others */
 		if (bad) {
@@ -1974,6 +2063,21 @@ static int uvpn_run(int argc, char **argv)
 		.socket_created = on_socket_created,
 	};
 
+#ifdef _WIN32
+	/* Windows: ldco_new() creates nothing.  It opens an existing
+	 * ovpn-dco adapter: the one --dev names (friendly name or GUID), or
+	 * else the first one no other process holds.
+	 */
+	ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
+	if (!ctx.dco) {
+		logmsg("uvpn: cannot open %s: %s\n",
+		       a.dev ? a.dev : "an ovpn-dco adapter",
+		       errno == EBUSY ? "in use" : strerror(errno));
+		return 1;
+	}
+	a.dev = ldco_get_ifname(ctx.dco);
+	logmsg("uvpn: using adapter \"%s\"\n", a.dev);
+#else
 	/* Create the ovpn interface in multi-peer mode */
 	if (a.dev) {
 		ctx.dco = ldco_new(a.dev, LDCO_MODE_MP, &dco_cbs, &ctx);
@@ -2020,6 +2124,7 @@ static int uvpn_run(int argc, char **argv)
 		rc = 1;
 		goto out;
 	}
+#endif /* _WIN32 */
 
 	/* Bind the listener for this instance's transport.  TCP and UDP use
 	 * different socket types, so exactly one of udp_sock / tcp_listen is
@@ -2075,7 +2180,9 @@ static int uvpn_run(int argc, char **argv)
 	 * (libdco owns them and drains them in ldco_process_events).  Rebuilt
 	 * every iteration (cheap).
 	 */
+#ifndef _WIN32
 	struct pollfd fds[3];
+#endif
 
 	time_t last_stats_at = 0; /* cumulative-counter poll cadence */
 
@@ -2085,6 +2192,10 @@ static int uvpn_run(int argc, char **argv)
 			apply_reload(&ctx, argc, argv);
 		}
 
+#ifdef _WIN32
+		if (loop_wait_win(&ctx) < 0)
+			break;
+#else
 		int nfds = 0;
 
 		/* fds[0]: DCO events and every socket */
@@ -2152,6 +2263,7 @@ static int uvpn_run(int argc, char **argv)
 					deliver_cr_response(&ctx, line);
 			}
 		}
+#endif /* _WIN32 */
 
 		/* Per-second housekeeping */
 		time_t now = now_secs();
@@ -2291,6 +2403,10 @@ out:
 		remote_free_creds(&ctx.remotes[i]);
 	config_wipe_inline_creds(&a);
 	OPENSSL_cleanse(&ctx, sizeof(ctx));
+#ifdef _WIN32
+	g_done = 1;
+	SetConsoleCtrlHandler(on_console, FALSE);
+#endif
 	return rc;
 }
 
@@ -2301,6 +2417,15 @@ out:
  */
 int uvpn_main(int argc, char **argv)
 {
+#ifdef _WIN32
+	/* no OpenSSL config file: its default path may be one any user can
+	 * create, OPENSSL_CONF is the caller's, and it can load modules;
+	 * uvpn needs nothing from it.  First, before any other OpenSSL call.
+	 */
+	if (!OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL) ||
+	    win_sockets_init() < 0)
+		return 1;
+#endif
 	return uvpn_run(argc, argv);
 }
 

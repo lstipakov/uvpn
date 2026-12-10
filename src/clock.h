@@ -11,6 +11,8 @@
 
 #include <time.h>
 
+#include "compat.h" /* clock_gettime() on Windows */
+
 /*
  * now_secs - seconds on the clock every uvpn timer runs on.
  *
