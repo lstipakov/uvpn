@@ -275,6 +275,7 @@ struct session {
 	char pushed_addr6[INET6_ADDRSTRLEN];
 	int pushed_prefix6;
 	bool addr6_pushed;
+	bool addr4_added, addr6_added; /* addr_add() took them */
 
 	/* Peer registration state with DCO */
 	bool dco_peer_registered;

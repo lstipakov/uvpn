@@ -228,8 +228,10 @@ Other servers' redirects are ignored meanwhile.
 `gw4` and `gw6` are the server's VPN addresses, the next hop through
 the tunnel: each is required for a family that is on.
 
-A default route (`prefix=0`) is not allowed through `route-add`:
-`redirect-on` is the only way to take the default route.
+A route wider than /8 (IPv4) or /16 (IPv6) is not allowed through
+`route-add`: `redirect-on` is the only way to take all traffic, so
+`0/1` and `128/1` cannot stand in for it. uvpn leaves out such a pushed
+route, with a warning.
 
 A server may push a route that covers its own address. The helper then
 keeps that address outside the tunnel with a host route, so the
@@ -296,7 +298,7 @@ The prompt goes away when `notice-connected` or `notice-disconnected`
 arrives for the same `name`, or when `timeout` runs out.
 
 `notice-connected` follows the session's `addr-add`, `route-add`,
-`dns-set`, `redirect-on` and `dns-block`; when the helper refuses one of
+`redirect-on`, `dns-set` and `dns-block`; when the helper refuses one of
 those, uvpn undoes the others and ends the session instead.
 `notice-disconnected` follows its `dns-clear`, `redirect-off` and
 `dns-unblock`, and precedes its `route-del` and `addr-del`.
@@ -402,10 +404,10 @@ uvpn is assumed to be compromised. The helper checks every request:
 
 - **One session per channel**, and only its own interface. No request
   names an interface.
-- **Addresses and routes**: well-formed, never the default route
-  (except through `redirect-on`), never multicast, loopback or
-  link-local. A route's gateway, if given, is inside a subnet assigned
-  to the interface. At most 256 routes and 16 addresses per session.
+- **Addresses and routes**: well-formed, no prefix wider than /8
+  (IPv4) or /16 (IPv6), never multicast, loopback or link-local. A
+  route's gateway, if given, is inside a subnet assigned to the
+  interface. At most 256 routes and 16 addresses per session.
 - **Remove only what this session added**: `addr-del`, `route-del`,
   `dns-clear`, `dns-unblock` and `redirect-off` fail with `ENOENT` for
   anything else.
@@ -425,15 +427,29 @@ uvpn is assumed to be compromised. The helper checks every request:
   otherwise take the tunnel's packets. The worst is the same leak.
 - **DNS**: at most 8 servers and 8 domains per `name`, 8 `name`s per
   session, shared by `dns-set` and `dns-block`. Domains match
-  `[A-Za-z0-9._-]+`. Servers are unicast addresses.
+  `[A-Za-z0-9._-]+`. Servers are unicast addresses that the tunnel
+  reaches: inside a subnet of an address or a route this session added,
+  or of their family while `redirect-on` is on. So DNS goes only into
+  the tunnel; uvpn leaves out, with a warning, a pushed server that is
+  outside it.
+- **dns-block** only while this session's `redirect-on` is on and one
+  of its `dns-set`s has no `domain`: when everything goes through the
+  tunnel already.
 - **Never**: a file path, a command, an interface name, or anything
   that changes system state outside the session's interface, its
   routes, its DNS and its DNS block.
 
 A compromised uvpn can still send this session's traffic anywhere it
 likes, and answer DNS for the domains it was given. It already could:
-it holds the keys. What it can no longer do is touch the rest of the
-system.
+it holds the keys. Within the checks above, it can also take all
+traffic and all names into the tunnel (`redirect-on`, `dns-set` with no
+`domain`) and block DNS outside it: no more than a malicious server can
+push. What it cannot do is send DNS outside the tunnel, take routes
+past the floor, or touch the rest of the system.
+
+uvpn-service does not enforce the floor, the `dns-set` servers' reach
+or the `dns-block` precondition yet: until it does, uvpn keeps to them
+itself, which bounds a genuine uvpn but not a compromised one.
 
 ## In-process mode
 
