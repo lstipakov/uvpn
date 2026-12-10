@@ -946,6 +946,36 @@ static void report_server_info(struct session *sess)
 	platform->server_info(sess->peer_name, addr, routes, dns);
 }
 
+/* Report a pulled server's DNS and redirect-gateway to a platform that
+ * applies them itself (platform->server_up)
+ */
+static void report_server_up(struct session *sess)
+{
+	const char *dns[MAX_PUSHED_DNS + 1];
+	const char *domains[MAX_PUSHED_DNS + 1];
+	struct server_config c = {
+		.name = sess->peer_name,
+		.remote = (const struct sockaddr *)&sess->cfg.peer_addr,
+		.gw4 = sess->peer_vpn4_set ? sess->peer_vpn4_str : NULL,
+		.gw6 = sess->peer_vpn6_set ? sess->peer_vpn6_str : NULL,
+		.redirect4 = sess->redirect_gw4 && sess->addr4_pushed,
+		.redirect6 = sess->redirect_gw6 && sess->addr6_pushed,
+		.dns = dns,
+		.dns_domains = domains,
+	};
+	int i;
+
+	if (!platform->server_up || !sess->cfg.pull || !sess->cfg.is_initiator)
+		return;
+	for (i = 0; i < sess->pushed_dns_count; i++) {
+		dns[i] = sess->pushed_dns[i].addr;
+		domains[i] = sess->pushed_dns[i].domains;
+	}
+	dns[i] = domains[i] = NULL;
+	platform->server_up(&c);
+	sess->server_up_sent = true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Key installation into DCO                                            */
 /* ------------------------------------------------------------------ */
@@ -1148,7 +1178,8 @@ static int install_keys(struct session *sess)
 	bool rg6 = sess->redirect_gw6 && sess->addr6_pushed;
 
 	if (rg4 || rg6) {
-		platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
+		if (platform->redirect_gateway)
+			platform->redirect_gateway(sess->cfg.ifname, rg4, rg6);
 		if (rg4) {
 			struct in_addr any4 = { 0 };
 
@@ -1169,6 +1200,7 @@ static int install_keys(struct session *sess)
 	 */
 	if (!sess->configured_reported) {
 		report_server_info(sess);
+		report_server_up(sess);
 		platform->configured(sess->cfg.ifname);
 		sess->configured_reported = true;
 	}
@@ -1393,7 +1425,8 @@ static bool pull_add_dns(struct session *sess, const char *spec,
 	snprintf(sess->pushed_dns[sess->pushed_dns_count].domains,
 		 sizeof(sess->pushed_dns[0].domains), "%s", domains);
 	sess->pushed_dns_count++;
-	platform->dns_add(canon, domains);
+	if (platform->dns_add)
+		platform->dns_add(canon, domains);
 	return true;
 
 bad:
@@ -1792,6 +1825,12 @@ void session_teardown(struct session *sess, bool from_kernel)
 		}
 		sess->state =
 			SESS_ERROR; /* also makes a repeated call a no-op */
+	}
+
+	/* before the routes and addresses the server's settings rely on go */
+	if (sess->server_up_sent && platform->server_down) {
+		platform->server_down(sess->peer_name);
+		sess->server_up_sent = false;
 	}
 
 	if (sess->route4_installed) {
