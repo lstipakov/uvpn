@@ -277,8 +277,8 @@ done
 kill -0 "$CLI_PID" 2>/dev/null \
     && { echo "[managed-tun] ERROR: uvpn did not exit on SIGTERM"; exit 1; }
 CLI_PID=""
-grep -q "managed-tun: addr-del" "$CLI_LOG" \
-    || { echo "[managed-tun] ERROR: no addr-del report at teardown"; exit 1; }
+[ "$(grep -c "managed-tun: addr-del" "$CLI_LOG")" = 1 ] \
+    || { echo "[managed-tun] ERROR: not one addr-del report at teardown"; exit 1; }
 grep -q "managed-tun: route-del" "$CLI_LOG" \
     || { echo "[managed-tun] ERROR: no route-del report at teardown"; exit 1; }
 grep -q "managed-tun: route-del $TUN_IF 172.16.99.0/24" "$CLI_LOG" \
