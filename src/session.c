@@ -939,8 +939,73 @@ static void report_server_info(struct session *sess)
 	platform->server_info(sess->peer_name, addr, routes, dns);
 }
 
+/* Whether @a is inside @net/@prefix, all of family @af */
+static bool in_prefix(int af, const char *a, const char *net, int prefix)
+{
+	unsigned char x[16], y[16];
+	int len = af == AF_INET ? 4 : 16;
+
+	if (prefix < 0 || prefix > len * 8 || inet_pton(af, a, x) != 1 ||
+	    inet_pton(af, net, y) != 1)
+		return false;
+	for (int i = 0; prefix > 0; i++, prefix -= 8) {
+		unsigned char m =
+			(unsigned char)(prefix >= 8 ? 0xff : 0xff << (8 - prefix));
+
+		if ((x[i] ^ y[i]) & m)
+			return false;
+	}
+	return true;
+}
+
+/* Whether an installed pushed route of family @af covers @a */
+static bool pushed_route_has(const struct session *sess, int af,
+			     const char *a)
+{
+	for (int i = 0; i < sess->pushed_route_count; i++)
+		if (sess->pushed_routes[i].installed &&
+		    in_prefix(af, a, sess->pushed_routes[i].dst,
+			      sess->pushed_routes[i].prefix))
+			return true;
+	return false;
+}
+
+/* Whether @a is unspecified, loopback, link-local or multicast */
+static bool special_addr(int af, const char *a)
+{
+	if (af == AF_INET)
+		return in_prefix(af, a, "0.0.0.0", 8) ||
+		       in_prefix(af, a, "127.0.0.0", 8) ||
+		       in_prefix(af, a, "169.254.0.0", 16) ||
+		       in_prefix(af, a, "224.0.0.0", 3);
+	return in_prefix(af, a, "::", 128) || in_prefix(af, a, "::1", 128) ||
+	       in_prefix(af, a, "fe80::", 10) || in_prefix(af, a, "ff00::", 8);
+}
+
+/* Whether traffic to @a goes through the tunnel: it is in the session's
+ * subnet or an installed pushed route, or redirect-gateway is on for its
+ * family; never a special address
+ */
+static bool via_tunnel(const struct session *sess, const char *a)
+{
+	if (strchr(a, ':'))
+		return !special_addr(AF_INET6, a) &&
+		       ((sess->addr6_pushed && sess->redirect_gw6) ||
+			(sess->addr6_added &&
+			 in_prefix(AF_INET6, a, sess->pushed_addr6,
+				   sess->pushed_prefix6)) ||
+			pushed_route_has(sess, AF_INET6, a));
+	return !special_addr(AF_INET, a) &&
+	       ((sess->addr4_pushed && sess->redirect_gw4) ||
+		(sess->addr4_added &&
+		 in_prefix(AF_INET, a, sess->pushed_addr4,
+			   sess->pushed_prefix4)) ||
+		pushed_route_has(sess, AF_INET, a));
+}
+
 /* Report a pulled server's DNS and redirect-gateway to a platform that
- * applies them itself (platform->server_up)
+ * applies them itself (platform->server_up).  A DNS server the tunnel
+ * does not reach is left out: the helper takes none (docs/PRIVSEP.md).
  */
 static int report_server_up(struct session *sess)
 {
@@ -958,15 +1023,21 @@ static int report_server_up(struct session *sess)
 		.dns = dns,
 		.dns_domains = domains,
 	};
-	int i;
+	int n = 0;
 
 	if (!platform->server_up || !sess->cfg.pull || !sess->cfg.is_initiator)
 		return 0;
-	for (i = 0; i < sess->pushed_dns_count; i++) {
-		dns[i] = sess->pushed_dns[i].addr;
-		domains[i] = sess->pushed_dns[i].domains;
+	for (int i = 0; i < sess->pushed_dns_count; i++) {
+		if (!via_tunnel(sess, sess->pushed_dns[i].addr)) {
+			plogmsg(sess->peer_name,
+				"DNS server %s is outside the tunnel, ignoring it\n",
+				sess->pushed_dns[i].addr);
+			continue;
+		}
+		dns[n] = sess->pushed_dns[i].addr;
+		domains[n++] = sess->pushed_dns[i].domains;
 	}
-	dns[i] = domains[i] = NULL;
+	dns[n] = domains[n] = NULL;
 	if (platform->server_up(&c) < 0)
 		return -1;
 	sess->server_up_sent = true;
@@ -1330,6 +1401,10 @@ static void pull_set_addr(struct session *sess, bool v6, const char *addr,
 	if (platform->addr_add(sess->cfg.ifname, addr, prefix) != 0)
 		plogmsg(sess->peer_name, "warning: addr add %s/%d failed\n",
 			addr, prefix);
+	else if (v6)
+		sess->addr6_added = true;
+	else
+		sess->addr4_added = true;
 }
 
 /*
@@ -1857,7 +1932,7 @@ void session_teardown(struct session *sess, bool from_kernel)
 	/* Remove the address(es) installed from a PUSH_REPLY: a reconnect
 	 * may be assigned different ones
 	 */
-	if (sess->addr4_pushed) {
+	if (sess->addr4_added) {
 		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr4,
 				       sess->pushed_prefix4) != 0)
 			plogmsg(sess->peer_name,
@@ -1865,7 +1940,7 @@ void session_teardown(struct session *sess, bool from_kernel)
 				sess->pushed_addr4, sess->pushed_prefix4);
 		sess->addr4_pushed = false;
 	}
-	if (sess->addr6_pushed) {
+	if (sess->addr6_added) {
 		if (platform->addr_del(sess->cfg.ifname, sess->pushed_addr6,
 				       sess->pushed_prefix6) != 0)
 			plogmsg(sess->peer_name,

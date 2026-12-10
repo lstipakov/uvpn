@@ -315,6 +315,12 @@ static int req_addr(const char *op, const char *addr, int prefix)
 static int h_addr_add(const char *ifname, const char *addr, int prefix)
 {
 	(void)ifname;
+	if (prefix < (strchr(addr, ':') ? 16 : 8)) {
+		/* the helper's floor, as for routes */
+		logmsg("uvpn: address %s/%d is wider than the helper takes\n",
+		       addr, prefix);
+		return -1;
+	}
 	return req_addr("addr-add", addr, prefix);
 }
 
@@ -329,6 +335,12 @@ static int h_route_add(const char *ifname, const char *dst, int prefix,
 {
 	(void)ifname;
 	(void)src; /* no per-route source on Windows */
+	if (prefix < (strchr(dst, ':') ? 16 : 8)) {
+		/* the helper's floor: all traffic goes in by redirect-on */
+		logmsg("uvpn: route %s/%d is wider than the helper takes; a full tunnel needs redirect-gateway\n",
+		       dst, prefix);
+		return -1;
+	}
 	m_start("route-add");
 	m_add("dst", "%s", dst);
 	m_add("prefix", "%d", prefix);
@@ -489,9 +501,8 @@ static int h_server_up(const struct server_config *c)
 	char remote[INET6_ADDRSTRLEN];
 
 	remote_str(c->remote, remote, sizeof(remote));
-	if (dns_set(c) < 0)
-		goto fail;
 
+	/* first: the helper takes DNS servers the tunnel reaches */
 	if ((c->redirect4 || c->redirect6) && !redirect_owner[0]) {
 		m_start("redirect-on");
 		m_add("remote", "%s", remote);
@@ -506,7 +517,7 @@ static int h_server_up(const struct server_config *c)
 		snprintf(redirect_owner, sizeof(redirect_owner), "%s", c->name);
 	}
 
-	if (block_update() < 0)
+	if (dns_set(c) < 0 || block_update() < 0)
 		goto fail;
 
 	m_start("notice-connected");
