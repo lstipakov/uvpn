@@ -172,8 +172,8 @@ Addresses and routes are set on the adapter through the IP Helper API, and
 cleared when it is next opened. Pushed DNS and `redirect-gateway` are logged
 and ignored, unless uvpn runs under uvpn-service, which applies them (see
 [docs/PRIVSEP.md](docs/PRIVSEP.md)) and, when all traffic goes through the
-tunnel and its DNS is for all names, blocks DNS outside the tunnel.
-`block-outside-dns` is accepted and ignored. Ctrl+C stops uvpn.
+tunnel and its DNS is for all names, blocks DNS outside the tunnel; with
+`block-outside-dns` also without a full tunnel. Ctrl+C stops uvpn.
 
 Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
 the userspace backend.

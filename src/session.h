@@ -162,6 +162,7 @@ struct session_cfg {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* likewise, with a pushed one */
 
 	/* Called once per session, on the initial negotiation only, when the
 	 * peer has fully authenticated (TLS + key_method_2, and PUSH_REPLY in
@@ -367,6 +368,7 @@ struct session {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* the profile's or pushed */
 	bool configured_reported; /* platform->configured() fired */
 
 	/* Start of the current negotiation (session creation or rekey),
