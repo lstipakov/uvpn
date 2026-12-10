@@ -75,6 +75,7 @@ struct server_config {
 	const char *addr6;
 	bool redirect4; /* redirect-gateway, per family */
 	bool redirect6;
+	bool block_dns; /* block-outside-dns, in the profile or pushed */
 	/* DNS servers, NULL-terminated, and for each the space-separated
 	 * domains it is for ("": all names)
 	 */

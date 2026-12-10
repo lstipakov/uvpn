@@ -75,6 +75,8 @@ void helper_quitting(void)
 {
 	quitting = true;
 }
+/* servers that asked for block-outside-dns and have DNS for all names */
+static char block_names[MAX_DNS_NAMES][128];
 /* the name DNS outside the tunnel is blocked for; empty when not */
 static char block_name[128];
 
@@ -479,22 +481,26 @@ static int dns_set(const struct server_config *c)
  */
 static int block_update(void)
 {
-	bool want = redirect_owner[0] && names_any(dns_all_names);
+	bool want = (redirect_owner[0] && names_any(dns_all_names)) ||
+		    names_any(block_names);
+	const char *holder = redirect_owner;
 
+	for (int i = 0; !holder[0] && i < MAX_DNS_NAMES; i++)
+		holder = block_names[i];
 	if (want && !block_name[0]) {
 		m_start("dns-block");
-		m_add("name", "%s", redirect_owner);
+		m_add("name", "%s", holder);
 		if (m_send() < 0)
 			return -1;
-		snprintf(block_name, sizeof(block_name), "%s", redirect_owner);
-		logmsg("uvpn: blocking DNS outside the tunnel: full tunnel with all-names DNS\n");
+		snprintf(block_name, sizeof(block_name), "%s", holder);
+		logmsg("uvpn: blocking DNS outside the tunnel: all names go through it\n");
 	} else if (!want && block_name[0]) {
 		m_start("dns-unblock");
 		m_add("name", "%s", block_name);
 		if (m_send() < 0)
 			return 0; /* still blocked: tried again next time */
 		block_name[0] = '\0';
-		logmsg("uvpn: unblocking DNS outside the tunnel: no longer a full tunnel with all-names DNS\n");
+		logmsg("uvpn: unblocking DNS outside the tunnel: not all names go through it\n");
 	}
 	return 0;
 }
@@ -524,6 +530,7 @@ static void server_clear(const char *name)
 			dns_names[i][0] = '\0';
 		}
 	}
+	name_del(block_names, name);
 	for (int i = 0; i < redirect_waiting; i++) {
 		if (!strcmp(redirect_wait[i].name, name)) {
 			memmove(&redirect_wait[i], &redirect_wait[i + 1],
@@ -631,7 +638,16 @@ static int h_server_up(const struct server_config *c)
 		}
 	}
 
-	if (dns_set(c) < 0 || block_update() < 0)
+	if (dns_set(c) < 0)
+		goto fail;
+	for (int i = 0; c->block_dns && i < MAX_DNS_NAMES; i++) {
+		if (dns_all_names[i][0] &&
+		    dns_name_of(dns_all_names[i], c->name)) {
+			name_add(block_names, c->name);
+			break;
+		}
+	}
+	if (block_update() < 0)
 		goto fail;
 
 	m_start("notice-connected");

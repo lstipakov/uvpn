@@ -888,6 +888,7 @@ static int session_create(struct app_ctx *ctx, bool is_initiator,
 		.redirect_gw6 = ctx->args->redirect_gw6,
 		.tun_addr4 = ctx->tun_addr4,
 		.tun_addr6 = ctx->tun_addr6,
+		.block_outside_dns = ctx->args->block_outside_dns,
 		.pre_activate = on_pre_activate,
 		.hook_arg = ctx,
 	};
@@ -2353,6 +2354,9 @@ static int uvpn_run(int argc, char **argv)
 		return 1;
 	}
 #endif
+	/* after the helper's attach: it is the platform then */
+	if (a.block_outside_dns && !platform->server_up)
+		logmsg("config: ignoring block-outside-dns\n");
 
 #ifdef _WIN32
 	SetConsoleCtrlHandler(on_console, TRUE);

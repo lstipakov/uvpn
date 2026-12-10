@@ -172,6 +172,7 @@ struct args {
 	 */
 	bool redirect_gw4;
 	bool redirect_gw6;
+	bool block_outside_dns; /* for a platform's server_up() */
 	int tun_fd; /* >= 0: externally-owned tun fd (managed-tun mode) */
 	/* auth-user-pass: credentials file (two lines: user, pass) or the
 	 * inline <auth-user-pass> block (same two lines; a uvpn extension —
