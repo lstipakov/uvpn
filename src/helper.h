@@ -33,6 +33,9 @@ void *helper_wait_handle(void);
  * (ev=shutdown), or the channel is gone.
  */
 bool helper_process(void);
+
+/* uvpn is stopping: as its servers go, none takes over the redirect */
+void helper_quitting(void);
 #endif
 
 #endif /* UVPN_HELPER_H */
