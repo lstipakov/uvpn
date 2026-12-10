@@ -604,8 +604,16 @@ hint), DNS, redirect-gateway, a `configured` one-shot, a periodic `stats`
 callback, and a `socket_created` hook. The default implementation shells out to
 `ip(8)`; on Windows (`platform_win.c`) it uses the IP Helper API on the
 ovpn-dco adapter libdco opened, and clears what a previous run left on the
-adapter the first time it touches it. Managed-tun mode (`--tun-fd`,
-selected by an Android-style embedder) swaps in an implementation that
+adapter the first time it touches it.
+
+The optional `server_up` and `server_down` hooks are for a system service
+that applies DNS and `redirect-gateway` itself, and must take them away
+again also when uvpn dies: `server_up` reports a pulled server's transport
+address, VPN addresses, redirect-gateway, DNS servers and the domains they
+are for, once its addresses and routes are in place; `server_down` the end
+of its session.
+
+Managed-tun mode (`--tun-fd`, selected by an Android-style embedder) swaps in an implementation that
 reports configuration via log lines instead of touching the host, and forces
 the udco backend over the embedder's fd.
 
