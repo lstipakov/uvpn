@@ -35,6 +35,7 @@
 
 #include "config.h"
 #include "log.h"
+#include "proto.h" /* tls-mtu limits */
 
 #define MAX_CONFIG_DEPTH 5 /* nested "config" includes */
 #define MAX_LINE_TOKENS 8
@@ -82,6 +83,9 @@ void usage(const char *prog)
 		"  keepalive INTERVAL TIMEOUT  data-channel keepalive (seconds)\n"
 		"  reneg-sec N                 renegotiate data keys every N\n"
 		"                              seconds (default 3600, 0 = off)\n"
+		"  tls-mtu N                   the largest IP packet a control\n"
+		"                              packet makes over UDP (default\n"
+		"                              1250, at least 512)\n"
 		"\n"
 		"In a config file, ca/cert/key/tls-crypt/peer-fingerprint may be\n"
 		"given inline as OpenVPN-compatible <tag>...</tag> blocks.\n"
@@ -397,6 +401,22 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 	} else if (!strcmp(opt, "reneg-sec")) {
 		NEED(1);
 		a->reneg_sec = atoi(rest[0]);
+		return 1;
+	} else if (!strcmp(opt, "tls-mtu")) {
+		char *end;
+		long v;
+
+		NEED(1);
+		v = strtol(rest[0], &end, 10);
+		if (*end || v < TLS_MTU_MIN) {
+			logmsg("config: tls-mtu must be at least %d\n",
+			       TLS_MTU_MIN);
+			return -1;
+		}
+		/* stock takes any larger value; uvpn's packets stop at
+		 * MAX_PKT_SIZE
+		 */
+		a->tls_mtu = v > MAX_PKT_SIZE ? MAX_PKT_SIZE : (int)v;
 		return 1;
 	} else if (!strcmp(opt, "remote-random")) {
 		a->remote_random = true;

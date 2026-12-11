@@ -48,6 +48,12 @@
  */
 #define MAX_PKT_SIZE 1500
 
+/* tls-mtu: the largest IP packet a control packet makes over UDP; stock's
+ * default and minimum (uvpn sends at most MAX_PKT_SIZE)
+ */
+#define TLS_MTU_DEFAULT 1250
+#define TLS_MTU_MIN 512
+
 /* Encode the first byte of a control packet */
 static inline uint8_t pkt_header_encode(uint8_t opcode, uint8_t key_id)
 {

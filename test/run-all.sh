@@ -44,6 +44,7 @@ TESTS=(
     run-tlscrypt-b64-test
     run-auto-dev-test
     run-pq-test
+    run-tls-mtu-test
 )
 
 fail=0

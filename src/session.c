@@ -220,17 +220,36 @@ static int send_ack_pkt(struct session *sess)
 /* Flush TLS output BIO → reliability layer → network                  */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The TLS bytes one control packet carries, so that, as with stock's
+ * tls-mtu, the IP packet it makes over UDP stays within cfg.tls_mtu: a
+ * larger one is fragmented on a link with a smaller MTU, and fragments
+ * (IPv6's above all) are often dropped on the way.  Over TCP only the
+ * length prefix is counted: TCP segments to its MSS and never fragments.
+ */
+static int control_payload_max(const struct session *sess)
+{
+	const struct sockaddr_in6 *s6 =
+		(const struct sockaddr_in6 *)&sess->cfg.peer_addr;
+	int mtu = sess->cfg.tls_mtu ? sess->cfg.tls_mtu : TLS_MTU_DEFAULT;
+	/* a v4-mapped address on a dual-stack socket is IPv4 on the wire */
+	int ip = sess->cfg.peer_addr.ss_family == AF_INET6 &&
+				 !IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr) ?
+			 40 :
+			 20;
+	int link = sess->cfg.tcp ? 2 : 8; /* TCP: libdco's length prefix */
+	/* opcode/key_id, session id, the largest ACK block, packet id */
+	int hdr = 1 + SESSION_ID_SIZE + 1 + REL_MAX_ACKS * 4 +
+		  SESSION_ID_SIZE + 4;
+	/* tls-crypt: its packet id and tag */
+	int wrap = TLS_CRYPT_OVERHEAD - 1 - SESSION_ID_SIZE;
+
+	return mtu - ip - link - hdr - wrap;
+}
+
 static void flush_tls_output(struct session *sess)
 {
-	/*
-	 * Maximum TLS bytes per UDP packet.  Each packet needs room for:
-	 *   plaintext framing: ack_block_max(1+8*4+8) + pkt_id(4)      = 45 bytes
-	 *   tls-crypt wire:    opcode(1) + sid(8) + pid(8) + tag(32)   = 49 bytes
-	 * i.e. 94 bytes of worst-case overhead.  Round up to 128 so the
-	 * wire size also stays below the 1472-byte UDP payload limit of a
-	 * 1500-MTU link (no IP fragmentation).
-	 */
-	const int chunk = MAX_PKT_SIZE - 128;
+	const int chunk = control_payload_max(sess);
 
 	for (;;) {
 		/* Check window capacity BEFORE reading from the BIO so that

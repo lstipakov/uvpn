@@ -152,6 +152,7 @@ struct args {
 	int keepalive_interval;
 	int keepalive_timeout;
 	int reneg_sec;
+	int tls_mtu; /* tls-mtu; 0 = TLS_MTU_DEFAULT */
 	/* Locally-configured redirect-gateway: send the default route through
 	 * the tunnel without waiting for the server to push it (like the stock
 	 * OpenVPN-compatible client-side --redirect-gateway).  Reported to the embedder

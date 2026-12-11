@@ -148,8 +148,8 @@ arrive in.
 
 **TLS** runs over memory BIOs, not a socket: `bio_in`/`bio_out` (`session.c`,
 `session_ssl_new`). `flush_tls_output` pulls ciphertext out of `bio_out` in
-chunks of `MAX_PKT_SIZE - 128` so that after tls-crypt and framing overhead the
-datagram still fits under a 1500-MTU link.
+chunks sized so that each control packet's IP packet fits in `tls-mtu` (see
+[Packet-size invariants](#packet-size-invariants)).
 
 **Key exchange is post-quantum only**, with no fallback or opt-out: every
 session runs TLS 1.3 restricted to the hybrid ML-KEM groups `X25519MLKEM768`
@@ -630,10 +630,15 @@ Not supported: net30 topology, compression.
 
 ### Packet-size invariants
 
-The wire format adds up to 94 bytes around the TLS payload: plaintext framing
-(ACK block up to 41 + packet-id 4) plus tls-crypt overhead (header 9 +
-packet-id 8 + HMAC tag 32). `flush_tls_output` chunks TLS bytes to
-`MAX_PKT_SIZE - 128` so the wire size stays under the 1472-byte UDP payload of a
-1500-MTU link. The receive buffer in `main.c` is deliberately larger than
-`MAX_PKT_SIZE` so an oversized datagram arrives intact and fails authentication
-visibly instead of being silently truncated by `recvfrom()`.
+As in stock, `tls-mtu` (default 1250, at least 512; uvpn caps it at
+`MAX_PKT_SIZE`) bounds the IP packet a control packet makes over UDP, so the
+handshake is not fragmented on a path with a smaller MTU, where fragments,
+IPv6's above all, are often dropped. `control_payload_max()` takes from it,
+for each session, the IP header (20, or 40 for an IPv6 peer that is not
+v4-mapped), UDP (8), the header with the largest ACK block (54) and
+tls-crypt's packet-id and tag (40): 1108 TLS bytes a packet over IPv6. Over
+TCP only the 2-byte length prefix is taken, as TCP segments to its MSS and
+does not fragment. Resets, ACKs and soft resets carry no TLS bytes and stay
+well within it. The receive buffer in `main.c` is deliberately larger than
+`MAX_PKT_SIZE` so an oversized datagram arrives intact and fails
+authentication visibly instead of being silently truncated by `recvfrom()`.
