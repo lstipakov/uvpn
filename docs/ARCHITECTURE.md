@@ -616,6 +616,10 @@ callback, and a `socket_created` hook. The default implementation shells out to
 ovpn-dco adapter libdco opened, and clears what a previous run left on the
 adapter the first time it touches it.
 
+The optional `peer_status` hook is for a GUI: every peer's state
+(connecting, up, down, waiting) and counters, every 2 seconds and right
+away when a state changes; a peer left out of the list is gone.
+
 The optional `server_up` and `server_down` hooks are for a system service
 that applies DNS and `redirect-gateway` itself, and must take them away
 again also when uvpn dies: `server_up` reports a pulled server's transport
