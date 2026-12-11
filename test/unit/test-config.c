@@ -368,6 +368,18 @@ static void test_inline_block_end(void)
 		      "u\np</auth-user-pass>x\n"));
 }
 
+static void test_tls_groups(void)
+{
+	CHECK(parse(TC X509_ID "ca c\ntls-groups X25519MLKEM768\nremote h\n"
+		    "<pull>\nremote h2\ntls-groups X25519MLKEM768:X25519\n"
+		    "</pull>\n") == 0);
+	CHECK(!strcmp(A.tls_groups, "X25519MLKEM768"));
+	CHECK(!strcmp(A.pulls[0].tls_groups, "X25519MLKEM768:X25519"));
+	REJECT(TC RAWKEY "<peer>\nname n\npubkey P\ntls-groups X25519\n"
+	       "</peer>\n",
+	       "unknown directive 'tls-groups'");
+}
+
 static void test_nothing_to_do(void)
 {
 	REJECT(TC X509_ID "ca c\n", "nothing to connect to");
@@ -812,6 +824,7 @@ int main(void)
 	RUN(test_crlf_config);
 	RUN(test_server_poll_timeout);
 	RUN(test_inline_block_end);
+	RUN(test_tls_groups);
 	RUN(test_tls_crypt_v2);
 	RUN(test_no_tls_crypt);
 	RUN(test_pull_inline_tls_crypt);

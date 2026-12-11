@@ -98,6 +98,10 @@ void usage(const char *prog)
 		"                              OpenVPN-compatible configs\n"
 		"  remote-random               try the server's remotes in a\n"
 		"                              random order\n"
+		"  tls-groups LIST             key-exchange groups to offer, by\n"
+		"                              name, ':'-separated (default: the\n"
+		"                              hybrid ML-KEM X25519MLKEM768:\n"
+		"                              SecP384r1MLKEM1024); others warn\n"
 		"  server-poll-timeout N       move on to a server's next remote\n"
 		"                              when it has not answered within N\n"
 		"                              seconds (default: the handshake\n"
@@ -135,7 +139,7 @@ void usage(const char *prog)
 		"holding 'remote' and 'proto' lines), are failover addresses of\n"
 		"one server, which uses the global credentials.  Each <pull>\n"
 		"block is one more server: its 'remote' lines, 'remote-random',\n"
-		"'server-poll-timeout', an optional 'name' and its own\n"
+		"'server-poll-timeout', 'tls-groups', an optional 'name' and its own\n"
 		"cert/key/ca/peer-fingerprint/\n"
 		"tls-crypt (or tls-crypt-v2, or no-tls-crypt)/auth-user-pass/\n"
 		"remote-cert-tls;\n"
@@ -457,6 +461,10 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 	} else if (!strcmp(opt, "remote-random")) {
 		a->remote_random = true;
 		return 0;
+	} else if (!strcmp(opt, "tls-groups")) {
+		NEED(1);
+		a->tls_groups = rest[0];
+		return 1;
 	} else if (!strcmp(opt, "server-poll-timeout")) {
 		NEED(1);
 		a->server_poll_timeout = atoi(rest[0]);
@@ -822,6 +830,8 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				cc->tls_crypt_v2 = val;
 			} else if (is_pull && !strcmp(l, "no-tls-crypt")) {
 				cc->no_tls_crypt = true;
+			} else if (is_pull && !strcmp(l, "tls-groups")) {
+				cc->tls_groups = val;
 			} else if (!strcmp(l, "auth-user-pass")) {
 				/* bare form: credentials in a nested
 				 * <auth-user-pass> block */
