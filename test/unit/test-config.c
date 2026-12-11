@@ -272,9 +272,30 @@ static void test_tls_crypt_v2(void)
 	CHECK(!strcmp(A.pulls[0].tls_crypt_v2, "s.key"));
 	REJECT(TC X509_ID "ca c\n<pull>\nremote h\ntls-crypt t.key\n"
 	       "tls-crypt-v2 s.key\n</pull>\n",
-	       "<pull>: use either tls-crypt or tls-crypt-v2");
+	       "<pull>: use one of tls-crypt, tls-crypt-v2 and no-tls-crypt");
 	REJECT(X509_ID "ca c\nremote h\n",
 	       "tls-crypt is required");
+}
+
+/* a server without tls-crypt, said explicitly; never a mesh peer */
+static void test_no_tls_crypt(void)
+{
+	CHECK(parse("no-tls-crypt\n" X509_ID "ca c\nremote h\n") == 0);
+	CHECK(A.no_tls_crypt);
+	CHECK(parse(TC X509_ID "ca c\n<pull>\nremote h\nno-tls-crypt\n"
+		    "</pull>\n") == 0);
+	CHECK(A.pulls[0].no_tls_crypt);
+	REJECT(TC "no-tls-crypt\n" X509_ID "ca c\nremote h\n",
+	       "no-tls-crypt, yet a tls-crypt key");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\nno-tls-crypt\n"
+	       "tls-crypt t.key\n</pull>\n",
+	       "<pull>: use one of tls-crypt, tls-crypt-v2 and no-tls-crypt");
+	REJECT("no-tls-crypt\n" X509_ID "ca c\nremote h\n"
+	       "<peer>\nname n\npeer-fingerprint " FP_A "\n</peer>\n",
+	       "tls-crypt is required");
+	REJECT(TC X509_ID "ca c\n<connection>\nremote h\nno-tls-crypt\n"
+	       "</connection>\n",
+	       "<connection>: unknown directive 'no-tls-crypt'");
 }
 
 /* a <pull> block's tls-crypt or tls-crypt-v2 key, given inline */
@@ -292,7 +313,7 @@ static void test_pull_inline_tls_crypt(void)
 	REJECT(TC X509_ID "ca c\n<pull>\nremote h\n<tls-crypt>\nKEY\n"
 	       "</tls-crypt>\n<tls-crypt-v2>\n" V2_KEY "</tls-crypt-v2>\n"
 	       "</pull>\n",
-	       "<pull>: use either tls-crypt or tls-crypt-v2");
+	       "<pull>: use one of tls-crypt, tls-crypt-v2 and no-tls-crypt");
 	/* a <connection> holds addresses only */
 	REJECT(TC X509_ID "ca c\n<connection>\nremote h\n<tls-crypt>\nKEY\n"
 	       "</tls-crypt>\n</connection>\n",
@@ -774,6 +795,7 @@ int main(void)
 	RUN(test_crlf_config);
 	RUN(test_server_poll_timeout);
 	RUN(test_tls_crypt_v2);
+	RUN(test_no_tls_crypt);
 	RUN(test_pull_inline_tls_crypt);
 	RUN(test_nothing_to_do);
 	RUN(test_pull_directive_gone);

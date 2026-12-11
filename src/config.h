@@ -88,6 +88,7 @@ struct conn_creds {
 	const char *ca_file, *ca_inline;
 	const char *tls_crypt; /* file or base64; NULL = inherit global */
 	const char *tls_crypt_v2; /* client key file; NULL = inherit global */
+	bool no_tls_crypt; /* <pull>: the server has none (explicit) */
 	/* the same keys given inline, as nested blocks */
 	const char *tls_crypt_inline, *tls_crypt_v2_inline;
 	uint8_t fps[MAX_FPS][32];
@@ -143,6 +144,8 @@ struct args {
 	 * which mesh peers keep using)
 	 */
 	const char *tls_crypt_v2_file, *tls_crypt_v2_inline;
+	/* the servers have no tls-crypt key: explicit, in place of a key */
+	bool no_tls_crypt;
 	const char *cert_file, *cert_inline;
 	const char *key_file, *key_inline;
 	const char *ca_file, *ca_inline;

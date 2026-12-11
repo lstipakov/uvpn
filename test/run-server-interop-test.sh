@@ -32,6 +32,12 @@
 #
 #         UVPN_TLS_CRYPT_V2=1 bash test/run-server-interop-test.sh
 #
+# Set UVPN_NO_TLS_CRYPT=1 to use neither: plain TLS on the control channel,
+# as stock allows with a server that has no tls-crypt or tls-auth.  uvpn
+# must be told so with no-tls-crypt; without it, it refuses to start.
+#
+#         UVPN_NO_TLS_CRYPT=1 bash test/run-server-interop-test.sh
+#
 # Checks performed:
 #   1. stock config: "client" and the surplus remote argument are
 #      ignored with a warning, everything else takes effect
@@ -119,6 +125,7 @@ SRV_RENEG=15                    # server drives the soft resets
 
 PUSH_ROUTES=80
 TLS_CRYPT_V2="${UVPN_TLS_CRYPT_V2:-0}"
+NO_TLS_CRYPT="${UVPN_NO_TLS_CRYPT:-0}"
 V2_SRV_KEY="/tmp/uvpn-srvinterop-v2srv-$$.key"
 V2_CLI_KEY="/tmp/uvpn-srvinterop-v2cli-$$.key"
 
@@ -243,6 +250,9 @@ start_server() {
             --genkey tls-crypt-v2-client "$V2_CLI_KEY" >/dev/null
         tc=(--tls-crypt-v2 "$V2_SRV_KEY")
         echo "[srv-interop] Using tls-crypt-v2 (fresh server and client keys)."
+    elif [ "$NO_TLS_CRYPT" = 1 ]; then
+        tc=()
+        echo "[srv-interop] No tls-crypt: plain TLS control channel."
     fi
     local push=() i
     for i in $(seq 0 $((PUSH_ROUTES - 1))); do
@@ -316,6 +326,8 @@ write_client_config() {
             echo "<tls-crypt-v2>"
             cat "$V2_CLI_KEY"
             echo "</tls-crypt-v2>"
+        elif [ "$NO_TLS_CRYPT" = 1 ]; then
+            echo "no-tls-crypt"
         else
             echo "<tls-crypt>"
             cat "$CERTS_DIR/tc.key"
@@ -349,6 +361,25 @@ stop_client() {
 # ------------------------------------------------------------------ #
 # Checks                                                               #
 # ------------------------------------------------------------------ #
+
+# Without tls-crypt and without no-tls-crypt, uvpn must not start
+no_tls_crypt_refused() {
+    local out conf="$CLI_CONF.refused"
+    write_client_config plain
+    grep -v '^no-tls-crypt$' "$CLI_CONF" > "$conf"
+    if out=$(ip netns exec "$CLI_NS" timeout 5 "$UVPN" --config "$conf" 2>&1); then
+        rm -f "$conf"
+        echo "[srv-interop] ERROR: uvpn ran without tls-crypt or no-tls-crypt"
+        return 1
+    fi
+    rm -f "$conf"
+    grep -q "tls-crypt is required" <<<"$out" || {
+        echo "[srv-interop] ERROR: uvpn failed, but not for want of tls-crypt:"
+        echo "$out" | tail -3
+        return 1
+    }
+    echo "[srv-interop] Without no-tls-crypt, uvpn refuses to start."
+}
 
 both_alive() {
     kill -0 "$SRV_PID" 2>/dev/null || { echo "[srv-interop] ERROR: openvpn server died"; return 1; }
@@ -539,6 +570,7 @@ check_prereqs
 ensure_certs
 setup_namespaces
 start_server
+if [ "$NO_TLS_CRYPT" = 1 ]; then no_tls_crypt_refused; fi
 start_client
 wait_for_tunnel
 push_checks

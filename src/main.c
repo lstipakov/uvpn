@@ -565,9 +565,22 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 		rs->fp_count = a->fp_count;
 	}
 
-	/* a server: the block's key, else the global tls-crypt-v2 key, else
-	 * the global tls-crypt one; a mesh peer: the global tls-crypt key */
-	if (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline) {
+	/* a server: the block's key (or no-tls-crypt), else the global
+	 * tls-crypt-v2 key or no-tls-crypt, else the global tls-crypt key; a
+	 * mesh peer: the global tls-crypt key */
+	bool none = server && (cc->no_tls_crypt ||
+			       (!cc->tls_crypt && !cc->tls_crypt_inline &&
+				!cc->tls_crypt_v2 && !cc->tls_crypt_v2_inline &&
+				a->no_tls_crypt));
+
+	if (none) {
+		/* to a server without tls-crypt or tls-auth, as stock allows:
+		 * TLS still authenticates it, but anyone can start a
+		 * handshake */
+		plogmsg(rs->label, "no tls-crypt: control channel not wrapped\n");
+		rs->initiator_key.none = true;
+		rs->responder_key.none = true;
+	} else if (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline) {
 		/* inline wins, as for the other credentials */
 		if (tls_wrap_key_load_v2(cc->tls_crypt_v2_inline ?
 						 cc->tls_crypt_v2_inline :

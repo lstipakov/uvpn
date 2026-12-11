@@ -540,7 +540,11 @@ key (its mesh identity) and a certificate (for servers, and for X.509 `<peer>`s)
   keyed on the key, and the session adopts the matched peer's `name` as its
   identity. Ed25519 certificate signatures need TLS 1.3, which every session
   requires anyway. `uvpn --genkey` prints a fresh keypair as
-  ready-to-paste directives. tls-crypt stays mandatory.
+  ready-to-paste directives. tls-crypt stays mandatory for mesh peers and
+  every session uvpn answers. Only a server uvpn pulls from may go without
+  it (`no-tls-crypt`), as stock allows: its control packets then go
+  unwrapped, TLS still authenticates the server, but anyone can reach its
+  TLS handshake, and the session does not float to a new address.
 
 ## Configuration
 

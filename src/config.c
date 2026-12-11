@@ -69,6 +69,8 @@ void usage(const char *prog)
 		"                              window, 30)\n"
 		"  tls-crypt FILE|BASE64       tls-crypt static key: a file, or\n"
 		"                              (if not a file) a base64 key\n"
+		"  no-tls-crypt                the servers have no tls-crypt key\n"
+		"                              (TLS still authenticates them)\n"
 		"  tls-crypt-v2 FILE           tls-crypt-v2 client key, for the\n"
 		"                              servers in place of tls-crypt\n"
 		"  cert FILE | key FILE        own certificate / private key\n"
@@ -100,7 +102,8 @@ void usage(const char *prog)
 		"block is one more server: its 'remote' lines, 'remote-random',\n"
 		"'server-poll-timeout', an optional 'name' and its own\n"
 		"cert/key/ca/peer-fingerprint/\n"
-		"tls-crypt (or tls-crypt-v2)/auth-user-pass/remote-cert-tls;\n"
+		"tls-crypt (or tls-crypt-v2, or no-tls-crypt)/auth-user-pass/\n"
+		"remote-cert-tls;\n"
 		"omitted fields inherit the globals (ca and peer-fingerprint\n"
 		"together, as its trust), except auth-user-pass: a <pull>\n"
 		"sends only its own.\n"
@@ -328,6 +331,9 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 		NEED(1);
 		a->tls_crypt_file = rest[0];
 		return 1;
+	} else if (!strcmp(opt, "no-tls-crypt")) {
+		a->no_tls_crypt = true;
+		return 0;
 	} else if (!strcmp(opt, "tls-crypt-v2")) {
 		NEED(1);
 		a->tls_crypt_v2_file = rest[0];
@@ -785,6 +791,8 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				cc->tls_crypt = val;
 			} else if (!strcmp(l, "tls-crypt-v2")) {
 				cc->tls_crypt_v2 = val;
+			} else if (is_pull && !strcmp(l, "no-tls-crypt")) {
+				cc->no_tls_crypt = true;
 			} else if (!strcmp(l, "auth-user-pass")) {
 				/* bare form: credentials in a nested
 				 * <auth-user-pass> block */
@@ -820,9 +828,11 @@ static int store_inline(struct args *a, const char *tag, char *content)
 			       tag);
 			return -1;
 		}
-		if ((cc->tls_crypt || cc->tls_crypt_inline) &&
-		    (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline)) {
-			logmsg("config: <%s>: use either tls-crypt or tls-crypt-v2\n",
+		if ((cc->tls_crypt || cc->tls_crypt_inline) +
+			    (cc->tls_crypt_v2 || cc->tls_crypt_v2_inline) +
+			    cc->no_tls_crypt >
+		    1) {
+			logmsg("config: <%s>: use one of tls-crypt, tls-crypt-v2 and no-tls-crypt\n",
 			       tag);
 			return -1;
 		}
@@ -1176,8 +1186,12 @@ int parse_args(int argc, char **argv, struct args *a)
 	bool tc = a->tls_crypt_file || a->tls_crypt_inline;
 	bool tc_v2 = a->tls_crypt_v2_file || a->tls_crypt_v2_inline;
 
-	if (server && !tc && !tc_v2) {
-		logmsg("uvpn: tls-crypt is required\n");
+	if (a->no_tls_crypt && (tc || tc_v2)) {
+		logmsg("uvpn: no-tls-crypt, yet a tls-crypt key: give a server without one its own <pull> block\n");
+		return -1;
+	}
+	if (server && !tc && !tc_v2 && !a->no_tls_crypt) {
+		logmsg("uvpn: tls-crypt is required (or no-tls-crypt, for a server without)\n");
 		return -1;
 	}
 	if (a->peer_count && !tc) {

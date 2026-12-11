@@ -23,6 +23,7 @@ TESTS=(
     run-tcp-interop-test
     run-server-interop-test
     run-tls-crypt-v2-test
+    run-no-tls-crypt-test
     run-multi-server-test
     run-multi-cred-test
     run-dynamic-test
