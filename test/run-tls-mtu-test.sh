@@ -11,6 +11,12 @@
 #   1. the tunnel comes up
 #   2. neither node sent an IP packet over tls-mtu
 #   3. both sent some within 64 bytes of it: the packets are filled
+# Also:
+#   - tls-mtu 1600 is taken as 1500 (checked as above on a 1500 link)
+#   - tls-mtu 400 is refused
+#   - over TCP, where a segment may carry several control packets and
+#     so has no per-packet size to count, tls-mtu 512 (the smallest
+#     chunks) still brings the tunnel up
 #
 # Runs UNPRIVILEGED, like the other tests (unshare -r -m -n).
 #
@@ -92,7 +98,7 @@ ensure_certs() {
     fi
 }
 
-# setup <4|6> <tls-mtu>: the link, and in each node two counters of the
+# setup <4|6> <tls-mtu>: the link (MTU $LINK_MTU), and in each node two counters of the
 # control packets it sends (before any fragmenting): IP packets over
 # tls-mtu ("over") and within 64 bytes of it ("near"); fragments coming
 # in are dropped
@@ -143,6 +149,7 @@ EOF
 }
 
 # start_node <ns> <vpn> <remote|-> <cert-node> <peer-fp-node> <log> [args]
+# ($PROTO: udp, or tcp)
 start_node() {
     local ns=$1 vpn=$2 raddr=$3 node=$4 fp=$5 log=$6
     shift 6
@@ -150,12 +157,13 @@ start_node() {
         echo "<peer>"
         echo "name node-$fp"
         echo "peer-fingerprint $(cat "$CERTS_DIR/node$fp.fp")"
-        [ "$raddr" != "-" ] && echo "remote $raddr $VPN_PORT"
+        [ "$raddr" != "-" ] && echo "remote $raddr $VPN_PORT $PROTO"
         echo "</peer>"
     } > "$log.conf"
     chmod 600 "$log.conf"
     ip netns exec "$ns" "$UVPN" \
         --config "$log.conf" \
+        --proto "$PROTO" \
         --port "$VPN_PORT" --dev tun0 \
         --ifconfig "$vpn" \
         --tls-crypt "$CERTS_DIR/tc.key" \
@@ -184,11 +192,12 @@ counted() {
         sed -n 's/.*packets \([0-9]*\).*/\1/p'
 }
 
-# run_case <4|6> <tls-mtu> [uvpn args]
+# run_case <4|6> <tls-mtu> [uvpn args]: the tunnel comes up, and over
+# UDP the size checks
 run_case() {
     local fam=$1 mtu=$2
     shift 2
-    echo "[tls-mtu] IPv$fam, tls-mtu $mtu${*:+ ($*)}"
+    echo "[tls-mtu] IPv$fam $PROTO, link MTU $LINK_MTU, tls-mtu $mtu${*:+ ($*)}"
     : >"$A_LOG"; : >"$B_LOG"
     setup "$fam" "$mtu"
     start_node "$B_NS" "$B_VPN" "-"         B A "$B_LOG" "$@"; B_PID=$!
@@ -197,6 +206,7 @@ run_case() {
     grep -q "key exchange X25519MLKEM768" "$A_LOG" \
         || { echo "[tls-mtu] ERROR: no post-quantum handshake"; return 1; }
     local ns over near
+    [ "$PROTO" = tcp ] && { stop_nodes; return 0; }
     for ns in "$A_NS" "$B_NS"; do
         over=$(counted "$ns" over) near=$(counted "$ns" near)
         echo "[tls-mtu]   $ns: $over over tls-mtu, $near within 64 bytes of it"
@@ -209,7 +219,22 @@ run_case() {
 check_prereqs
 ensure_certs
 stop_nodes
+PROTO=udp
 run_case 6 1250
 run_case 4 1250
 run_case 6 1000 --tls-mtu 1000
 run_case 4 1000 --tls-mtu 1000
+
+LINK_MTU=1500
+run_case 6 1500 --tls-mtu 1600
+LINK_MTU=1450
+
+echo "[tls-mtu] tls-mtu 400 is refused"
+if out=$(timeout 5 "$UVPN" --dev tun0 --tls-mtu 400 2>&1); then
+    echo "[tls-mtu] ERROR: tls-mtu 400 was taken"; exit 1
+fi
+grep -q "tls-mtu must be at least 512" <<<"$out" \
+    || { echo "[tls-mtu] ERROR: no tls-mtu message: $out"; exit 1; }
+
+PROTO=tcp
+run_case 6 512 --tls-mtu 512

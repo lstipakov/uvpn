@@ -2,7 +2,8 @@
 /*
  * uvpn — unit tests of a session's <peer> trust: matching a presented
  * certificate by public key or fingerprint, and vetting the VPN IPs the
- * matched peer claims against its pins.  The session source is included so
+ * matched peer claims against its pins; and the TLS bytes a control packet
+ * carries.  The session source is included so
  * its static helpers are reachable.
  *
  * Copyright (C) 2026 Clavenza Srl
@@ -248,9 +249,43 @@ static void test_rekey_identity(void)
 	free(s);
 }
 
+/* control_payload_max(): the TLS bytes a control packet carries, so that
+ * its IP packet over UDP stays within tls-mtu
+ */
+static void test_control_payload_max(void)
+{
+	struct session s = { 0 };
+	struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&s.cfg.peer_addr;
+	/* opcode, session id, the largest ACK block, packet id; tls-crypt's
+	 * packet id and tag
+	 */
+	const int hdr = 1 + 8 + 1 + 8 * 4 + 8 + 4, wrap = 8 + 32;
+
+	s.cfg.peer_addr.ss_family = AF_INET6;
+	CHECK(control_payload_max(&s) == 1108); /* the default, IPv6 */
+	CHECK(control_payload_max(&s) == 1250 - 40 - 8 - hdr - wrap);
+	s.cfg.peer_addr.ss_family = AF_INET;
+	CHECK(control_payload_max(&s) == 1250 - 20 - 8 - hdr - wrap);
+	/* a v4-mapped peer on a dual-stack socket is IPv4 on the wire */
+	s.cfg.peer_addr.ss_family = AF_INET6;
+	s6->sin6_addr.s6_addr[10] = s6->sin6_addr.s6_addr[11] = 0xff;
+	CHECK(control_payload_max(&s) == 1250 - 20 - 8 - hdr - wrap);
+	memset(&s6->sin6_addr, 0, sizeof(s6->sin6_addr));
+	s.cfg.tls_mtu = TLS_MTU_MIN;
+	CHECK(control_payload_max(&s) == TLS_MTU_MIN - 40 - 8 - hdr - wrap);
+	/* over TCP, only libdco's length prefix */
+	s.cfg.tcp = true;
+	CHECK(control_payload_max(&s) == TLS_MTU_MIN - 40 - 2 - hdr - wrap);
+	/* the largest allowed still fits uvpn's packet buffers */
+	s.cfg.tls_mtu = MAX_PKT_SIZE;
+	s.cfg.peer_addr.ss_family = AF_INET;
+	CHECK(control_payload_max(&s) + hdr <= MAX_PKT_SIZE);
+}
+
 int main(void)
 {
 	unit_init();
+	RUN(test_control_payload_max);
 	/* raw keys are Ed25519, which not every crypto backend offers */
 	EVP_PKEY *probe = rawkey_generate();
 
