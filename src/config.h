@@ -80,6 +80,7 @@ struct conn_creds {
 	struct remote_addr remotes[MAX_ALTS];
 	int remote_count;
 	bool remote_random; /* try them in a random order instead */
+	int server_poll_timeout; /* seconds; 0 = inherit the global */
 	bool remote_cert_tls; /* <pull>: the server must present a server cert */
 	int proto; /* the block's 'proto': default for its remotes */
 	const char *cert_file, *cert_inline;
@@ -127,6 +128,9 @@ struct args {
 	struct conn_creds connections[MAX_ALTS];
 	int connection_count;
 	bool remote_random; /* try the server's remotes in a random order */
+	/* move on to a server's next remote when it has not answered our
+	 * first packet within this many seconds; 0 = the handshake window */
+	int server_poll_timeout;
 	/* <pull> blocks: each one more server, with its own credentials
 	 * (any field omitted inherits the global one, but auth-user-pass) */
 	struct conn_creds pulls[MAX_REMOTES];

@@ -255,6 +255,7 @@ struct remote_slot {
 	const uint8_t (*fps)[32];
 	int fp_count;
 	bool remote_cert_tls; /* the server must present a server cert */
+	int poll_timeout; /* server-poll-timeout, seconds; 0 = none */
 	struct tls_wrap_key initiator_key, responder_key;
 	/* auth-user-pass sent to this (pulled) server: a <pull>'s own, or
 	 * the global one for the main server; empty = none.  Wiped by
@@ -636,6 +637,9 @@ static int setup_remote(const struct link_globals *g, struct remote_slot *rs,
 		}
 		rs->remote_cert_tls = cc->remote_cert_tls ||
 				      a->remote_cert_tls_server;
+		rs->poll_timeout = cc->server_poll_timeout ?
+					   cc->server_poll_timeout :
+					   a->server_poll_timeout;
 	} else {
 		/* a mesh peer is verified by its <peer>, never by these */
 		rs->ca_file = rs->ca_inline = NULL;
@@ -991,7 +995,8 @@ static bool link_same(const struct remote_slot *x, const struct remote_slot *y)
 	if (x->server != y->server || x->has_peer != y->has_peer ||
 	    x->remote_random != y->remote_random || strcmp(x->label, y->label) ||
 	    x->alt_count != y->alt_count || x->fp_count != y->fp_count ||
-	    x->remote_cert_tls != y->remote_cert_tls)
+	    x->remote_cert_tls != y->remote_cert_tls ||
+	    x->poll_timeout != y->poll_timeout)
 		return false;
 	/* fingerprints as a set (the parser refuses none twice) */
 	for (int i = 0; i < x->fp_count; i++)
@@ -2415,13 +2420,19 @@ int uvpn_main(int argc, char **argv)
 			bool idle = !s->cfg.is_initiator &&
 				    s->state == SESS_INIT &&
 				    now - s->created_at >= PREAUTH_TIMEOUT;
+			/* server-poll-timeout: the server never answered */
+			int rr = slot_of_remote(&ctx, i);
+			int poll_to = rr >= 0 ? ctx.remotes[rr].poll_timeout : 0;
+			bool silent = poll_to && s->state == SESS_RESET_SENT &&
+				      now - s->created_at >= poll_to;
 
-			if (s->state == SESS_ERROR || idle ||
+			if (s->state == SESS_ERROR || idle || silent ||
 			    session_handshake_stalled(s, now,
 						      HANDSHAKE_TIMEOUT)) {
 				const char *why =
 					s->state == SESS_ERROR ? "failed" :
 					idle ? "sent nothing valid, dropped" :
+					silent ? "did not answer" :
 					s->pending_auth_until ?
 						"off-band auth timed out" :
 						"timed out during handshake";

@@ -102,6 +102,7 @@ SRV_TRANSPORT=192.168.96.1
 CLI_TRANSPORT=192.168.96.2
 DEAD_TRANSPORT=192.168.96.99    # unused address on the link: nothing answers
 FAILOVER_TIMEOUT=90             # dead remote's handshake window + connect
+POLL_TIMEOUT=5                  # server-poll-timeout, failover-connection
 VPN_NET=10.96.0.0
 VPN_MASK=255.255.255.0
 SRV_VPN=10.96.0.1               # --server always takes the first address
@@ -294,6 +295,8 @@ write_client_config() {
             echo "remote $SRV_TRANSPORT $VPN_PORT udp surplus-ignored"
             ;;
         failover-connection)
+            # and give up on the dead one sooner than the handshake window
+            echo "server-poll-timeout $POLL_TIMEOUT"
             printf '<connection>\nremote %s %s\nproto udp\n</connection>\n' \
                 "$DEAD_TRANSPORT" "$VPN_PORT"
             printf '<connection>\nremote %s %s udp\n</connection>\n' \
@@ -501,6 +504,13 @@ failover_check() {
         echo "[srv-interop] ERROR: uvpn did not apply the pushed options after failover"
         grep 'pull:' "$CLI_LOG" || echo "  (no pull lines at all)"
         return 1
+    fi
+    if [ "$mode" = failover-connection ]; then
+        if ! grep -q "did not answer" "$CLI_LOG" ||
+           [ "$took" -gt $((POLL_TIMEOUT + 10)) ]; then
+            echo "[srv-interop] ERROR: server-poll-timeout $POLL_TIMEOUT not applied (took ${took}s)"
+            return 1
+        fi
     fi
     echo "[srv-interop] Failed over to $SRV_TRANSPORT after ${took}s."
 

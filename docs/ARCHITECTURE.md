@@ -391,7 +391,8 @@ directions so the flip needs no help from `main.c`.
 uvpn can also be a client of one or more `--mode server` servers, alongside
 the mesh or alone. The bare `remote` lines (or `<connection>` blocks) are one
 server, whose addresses are failover alternatives tried in order (shuffled by
-`remote-random`), using the global credentials, as in a stock client config
+`remote-random`; one that has not answered within `server-poll-timeout`, by
+default the 30 s handshake window, is given up on), using the global credentials, as in a stock client config
 (whose `client` line is ignored). Each further server is a `<pull>` block with
 its own addresses and credentials, inheriting the globals it omits except
 `auth-user-pass`: credentials are per server, so a `<pull>` sends only its own. All
@@ -570,7 +571,8 @@ in place (no copies). Notable rules:
   `<peer>`s), each with at most 16 failover addresses.
 - **Reload** (`SIGHUP`) sets up every link the new config wants exactly as it
   would run, with the new globals, and keeps a running link only if it is
-  identical: same addresses, name, `remote-random`, `remote-cert-tls` and
+  identical: same addresses, name, `remote-random`, `server-poll-timeout`,
+  `remote-cert-tls` and
   credentials presented or verified with (cert, key and ca files by path, so a
   file replaced in place applies at the next handshake; tls-crypt keys and
   auth-user-pass by content, re-read on every reload, so they must stay

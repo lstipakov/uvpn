@@ -63,6 +63,10 @@ void usage(const char *prog)
 		"                              OpenVPN-compatible configs\n"
 		"  remote-random               try the server's remotes in a\n"
 		"                              random order\n"
+		"  server-poll-timeout N       move on to a server's next remote\n"
+		"                              when it has not answered within N\n"
+		"                              seconds (default: the handshake\n"
+		"                              window, 30)\n"
 		"  tls-crypt FILE|BASE64       tls-crypt static key: a file, or\n"
 		"                              (if not a file) a base64 key\n"
 		"  tls-crypt-v2 FILE           tls-crypt-v2 client key, for the\n"
@@ -94,7 +98,8 @@ void usage(const char *prog)
 		"holding 'remote' and 'proto' lines), are failover addresses of\n"
 		"one server, which uses the global credentials.  Each <pull>\n"
 		"block is one more server: its 'remote' lines, 'remote-random',\n"
-		"an optional 'name' and its own cert/key/ca/peer-fingerprint/\n"
+		"'server-poll-timeout', an optional 'name' and its own\n"
+		"cert/key/ca/peer-fingerprint/\n"
 		"tls-crypt (or tls-crypt-v2)/auth-user-pass/remote-cert-tls;\n"
 		"omitted fields inherit the globals (ca and peer-fingerprint\n"
 		"together, as its trust), except auth-user-pass: a <pull>\n"
@@ -411,6 +416,15 @@ static int apply_option(struct args *a, const char *opt, char *const *rest,
 	} else if (!strcmp(opt, "remote-random")) {
 		a->remote_random = true;
 		return 0;
+	} else if (!strcmp(opt, "server-poll-timeout")) {
+		NEED(1);
+		a->server_poll_timeout = atoi(rest[0]);
+		if (a->server_poll_timeout <= 0) {
+			logmsg("config: server-poll-timeout %s: give seconds, above 0\n",
+			       rest[0]);
+			return -1;
+		}
+		return 1;
 	} else if (!strcmp(opt, "remote-cert-tls")) {
 		/* Only the server variant: uvpn connects to servers (pull)
 		 * and to mesh peers, never to clients it would vet this way.
@@ -740,6 +754,14 @@ static int store_inline(struct args *a, const char *tag, char *content)
 				cc->name = val;
 			} else if (is_pull && !strcmp(l, "remote-random")) {
 				cc->remote_random = true;
+			} else if (is_pull &&
+				   !strcmp(l, "server-poll-timeout")) {
+				cc->server_poll_timeout = atoi(val);
+				if (cc->server_poll_timeout <= 0) {
+					logmsg("config: <pull>: server-poll-timeout %s: give seconds, above 0\n",
+					       val);
+					return -1;
+				}
 			} else if (is_pull && !strcmp(l, "remote-cert-tls")) {
 				if (strcmp(val, "server")) {
 					logmsg("config: <pull>: remote-cert-tls %s: only 'server' is supported\n",
@@ -1220,6 +1242,8 @@ int parse_args(int argc, char **argv, struct args *a)
 
 	if (a->remote_cert_tls_server && !servers)
 		logmsg("uvpn: warning: remote-cert-tls server only applies to servers; ignored for mesh peers\n");
+	if (a->server_poll_timeout && !servers)
+		logmsg("uvpn: warning: server-poll-timeout only applies to servers; ignored for mesh peers\n");
 
 	/* a server pushes our addresses: a static one with only a server
 	 * looks like a mesh config of old, where 'remote' meant a peer */

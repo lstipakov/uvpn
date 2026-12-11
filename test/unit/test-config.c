@@ -312,6 +312,24 @@ static void test_crlf_config(void)
 	CHECK(!strcmp(A.pulls[0].auth_user_pass_inline, "u\np\n"));
 }
 
+static void test_server_poll_timeout(void)
+{
+	CHECK(parse(TC X509_ID "ca c\nserver-poll-timeout 7\nremote h\n"
+		    "<pull>\nremote h2\nserver-poll-timeout 3\n</pull>\n") ==
+	      0);
+	CHECK(A.server_poll_timeout == 7);
+	CHECK(A.pulls[0].server_poll_timeout == 3);
+	REJECT(TC X509_ID "ca c\nserver-poll-timeout 0\nremote h\n",
+	       "server-poll-timeout 0: give seconds, above 0");
+	REJECT(TC X509_ID "ca c\n<pull>\nremote h\nserver-poll-timeout x\n"
+	       "</pull>\n",
+	       "<pull>: server-poll-timeout x: give seconds, above 0");
+	/* a <peer> is no server */
+	REJECT(TC RAWKEY "<peer>\nname n\npubkey P\nserver-poll-timeout 3\n"
+	       "</peer>\n",
+	       "unknown directive 'server-poll-timeout'");
+}
+
 static void test_nothing_to_do(void)
 {
 	REJECT(TC X509_ID "ca c\n", "nothing to connect to");
@@ -754,6 +772,7 @@ int main(void)
 	RUN(test_pull_blocks);
 	RUN(test_pull_errors);
 	RUN(test_crlf_config);
+	RUN(test_server_poll_timeout);
 	RUN(test_tls_crypt_v2);
 	RUN(test_pull_inline_tls_crypt);
 	RUN(test_nothing_to_do);
