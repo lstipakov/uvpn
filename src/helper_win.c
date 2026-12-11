@@ -446,6 +446,7 @@ static int h_server_up(const struct server_config *c)
 
 	m_start("notice-connected");
 	m_add("name", "%s", c->name);
+	m_add("peer", "%s", c->name);
 	m_add("remote", "%s", remote);
 	if (c->addr4)
 		m_add("addr4", "%s", c->addr4);
@@ -469,6 +470,7 @@ static void h_server_down(const char *name)
 	server_clear(name);
 	m_start("notice-disconnected");
 	m_add("name", "%s", name);
+	m_add("peer", "%s", name);
 	m_send();
 }
 
@@ -500,6 +502,7 @@ static void h_auth_pending(const char *peer, const char *extra,
 	}
 	m_start("notice-auth-pending");
 	m_add("name", "%s", peer);
+	m_add("peer", "%s", peer);
 	if (url) {
 		m_add("url", "%s", url);
 	} else {
@@ -519,6 +522,134 @@ static void h_stats(uint64_t rx_bytes, uint64_t tx_bytes, uint64_t rx_pkts,
 	m_add("rx-packets", "%llu", (unsigned long long)rx_pkts);
 	m_add("tx-packets", "%llu", (unsigned long long)tx_pkts);
 	m_send();
+}
+
+/* What the GUI was last told of each peer */
+#define MAX_TOLD 128
+static struct told {
+	char name[80];
+	bool server;
+	enum platform_peer_state state;
+	char remote[80], proto[4];
+	char addr[INET6_ADDRSTRLEN], vpn4[INET6_ADDRSTRLEN];
+	char vpn6[INET6_ADDRSTRLEN];
+	ULONGLONG retry_at; /* DOWN: the next attempt, in seconds */
+	uint64_t rx_bytes, tx_bytes, rx_pkts, tx_pkts;
+	bool seen;
+} told[MAX_TOLD];
+static int told_n;
+
+static void notice_peer(const struct told *t, const char *state,
+			unsigned int retry)
+{
+	m_start("notice-peer");
+	m_add("peer", "%s", t->name);
+	m_add("kind", "%s", t->server ? "server" : "mesh");
+	m_add("state", "%s", state);
+	if (t->remote[0]) {
+		m_add("remote", "%s", t->remote);
+		m_add("proto", "%s", t->proto);
+	}
+	if (t->addr[0])
+		m_add("addr", "%s", t->addr);
+	if (t->vpn4[0])
+		m_add("vpn4", "%s", t->vpn4);
+	if (t->vpn6[0])
+		m_add("vpn6", "%s", t->vpn6);
+	if (!strcmp(state, "down"))
+		m_add("retry", "%u", retry);
+	m_send();
+}
+
+/* notice-peer for each peer whose state changed since the last report (and
+ * "removed" for one gone), notice-stats for each one up whose counters did
+ */
+static void h_peer_status(const struct platform_peer *peers, int count)
+{
+	static const char *const state[] = { "down", "connecting", "up",
+					     "waiting" };
+	ULONGLONG now = GetTickCount64() / 1000;
+
+	for (int i = 0; i < told_n; i++)
+		told[i].seen = false;
+	for (int i = 0; i < count; i++) {
+		const struct platform_peer *p = &peers[i];
+		struct told t = { .server = p->server, .state = p->state,
+				  .seen = true };
+		int k;
+
+		snprintf(t.name, sizeof(t.name), "%s", p->name);
+		snprintf(t.remote, sizeof(t.remote), "%s", p->remote);
+		snprintf(t.proto, sizeof(t.proto), "%s", p->proto);
+		if (p->addr)
+			remote_str(p->addr, t.addr, sizeof(t.addr));
+		snprintf(t.vpn4, sizeof(t.vpn4), "%s", p->vpn4 ? p->vpn4 : "");
+		snprintf(t.vpn6, sizeof(t.vpn6), "%s", p->vpn6 ? p->vpn6 : "");
+		if (p->state == PLATFORM_PEER_DOWN && p->retry_secs)
+			t.retry_at = now + p->retry_secs;
+
+		for (k = 0; k < told_n; k++)
+			if (!strcmp(told[k].name, t.name) &&
+			    told[k].server == t.server && !told[k].seen)
+				break;
+		bool fresh = k == told_n;
+
+		if (fresh) {
+			if (told_n == MAX_TOLD)
+				continue;
+			told_n++;
+			told[k] = t;
+		} else {
+			t.rx_bytes = told[k].rx_bytes;
+			t.tx_bytes = told[k].tx_bytes;
+			t.rx_pkts = told[k].rx_pkts;
+			t.tx_pkts = told[k].tx_pkts;
+		}
+		/* a retry a second off is the same one, counted down */
+		ULONGLONG d = t.retry_at > told[k].retry_at ?
+				      t.retry_at - told[k].retry_at :
+				      told[k].retry_at - t.retry_at;
+
+		if (fresh || told[k].state != t.state ||
+		    strcmp(told[k].remote, t.remote) ||
+		    strcmp(told[k].proto, t.proto) ||
+		    strcmp(told[k].addr, t.addr) ||
+		    strcmp(told[k].vpn4, t.vpn4) ||
+		    strcmp(told[k].vpn6, t.vpn6) || d > 1)
+			notice_peer(&t, state[p->state], p->retry_secs);
+
+		if (p->state == PLATFORM_PEER_UP &&
+		    (p->rx_bytes != t.rx_bytes || p->tx_bytes != t.tx_bytes ||
+		     p->rx_pkts != t.rx_pkts || p->tx_pkts != t.tx_pkts)) {
+			t.rx_bytes = p->rx_bytes;
+			t.tx_bytes = p->tx_bytes;
+			t.rx_pkts = p->rx_pkts;
+			t.tx_pkts = p->tx_pkts;
+			m_start("notice-stats");
+			m_add("peer", "%s", t.name);
+			m_add("rx-bytes", "%llu",
+			      (unsigned long long)t.rx_bytes);
+			m_add("tx-bytes", "%llu",
+			      (unsigned long long)t.tx_bytes);
+			m_add("rx-packets", "%llu",
+			      (unsigned long long)t.rx_pkts);
+			m_add("tx-packets", "%llu",
+			      (unsigned long long)t.tx_pkts);
+			m_send();
+		}
+		told[k] = t;
+	}
+
+	/* the peers gone, in order; the rest move down */
+	int w = 0;
+
+	for (int i = 0; i < told_n; i++) {
+		if (told[i].seen)
+			told[w++] = told[i];
+		else
+			notice_peer(&told[i], "removed", 0);
+	}
+	told_n = w;
 }
 
 static void h_configured(const char *ifname)
@@ -543,6 +674,7 @@ static const struct platform_ops helper_ops = {
 	.stats = h_stats,
 	.socket_created = h_socket_created,
 	.auth_pending = h_auth_pending,
+	.peer_status = h_peer_status,
 };
 
 /* ------------------------------------------------------------------ */
@@ -567,10 +699,10 @@ int helper_attach(void *pipe, char *ifname, size_t ifname_len)
 	post_read();
 
 	m_start("hello");
-	m_add("version", "1");
+	m_add("version", "2");
 	if (m_send() < 0)
 		return -1;
-	if (!value(in, "version", v, sizeof(v)) || strcmp(v, "1")) {
+	if (!value(in, "version", v, sizeof(v)) || strcmp(v, "2")) {
 		logmsg("uvpn: helper speaks another protocol version\n");
 		return -1;
 	}
