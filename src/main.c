@@ -2013,18 +2013,24 @@ void uvpn_submit_cr_response(const char *text);
 
 /*
  * One event-loop wait on Windows, in place of the poll() block in
- * uvpn_run().  libdco's event handle covers the driver's events and every
- * socket, so it is the one thing to wait on, along with the helper's
- * channel when there is one.  The crtext self-pipe cannot be waited on, so
- * it is read every tick; while a challenge is pending, a thread feeds it
- * the lines typed on stdin.
+ * uvpn_run().  libdco's handles cover the driver's events, every socket
+ * and, for udco, its reads from the adapter: they are what to wait on,
+ * along with the helper's channel when there is one.  The crtext
+ * self-pipe cannot be waited on, so it is read every tick; while a
+ * challenge is pending, a thread feeds it the lines typed on stdin.
  */
 static int loop_wait_win(struct app_ctx *ctx)
 {
-	HANDLE h[2] = { ldco_get_wait_handle(ctx->dco) };
-	DWORD n = 1, helper_i = 0;
+	HANDLE h[LDCO_MAX_WAIT_HANDLES + 1];
+	int nd = ldco_get_wait_handles(ctx->dco, h, LDCO_MAX_WAIT_HANDLES);
+	DWORD n, helper_i = 0;
 	DWORD w;
 
+	if (nd < 1) {
+		logmsg("wait: no libdco handles: %d\n", nd);
+		return -1;
+	}
+	n = (DWORD)nd;
 	if (ctx->args->helper) {
 		helper_i = n;
 		h[n++] = helper_wait_handle();
@@ -2035,7 +2041,7 @@ static int loop_wait_win(struct app_ctx *ctx)
 		logmsg("wait: error %lu\n", (unsigned long)GetLastError());
 		return -1;
 	}
-	if (w == WAIT_OBJECT_0)
+	if (w < WAIT_OBJECT_0 + (DWORD)nd)
 		ldco_process_events(ctx->dco);
 	/* Every tick, not only when the channel signals: a shutdown that came
 	 * while a request waited for its reply (at startup) was taken then,
