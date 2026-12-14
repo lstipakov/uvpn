@@ -46,6 +46,7 @@ uvpn_sources = [
     'src/tls_wrap.c',
     'src/crypto.c',
     'src/rawkey.c',
+    'src/resolve.c',
     'src/session.c',
     'src/log.c',
 ]
@@ -85,7 +86,8 @@ executable('uvpn',
     sources              : uvpn_sources + [version_h],
     c_args               : uvpn_c_args,
     include_directories  : include_directories('.'),
-    dependencies         : [libdco] + crypto_deps + platform_deps,
+    dependencies         : [libdco, dependency('threads')] + crypto_deps +
+                           platform_deps,
     install              : true)
 
 # uvpn_main() run several times in one process, as an embedder restarts

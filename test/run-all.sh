@@ -29,6 +29,7 @@ TESTS=(
     run-multi-cred-test
     run-failover-test
     run-failover-peer-test
+    run-resolve-test
     run-dynamic-test
     run-dynamic-trust-test
     run-simopen-test
