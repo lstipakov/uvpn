@@ -1761,7 +1761,8 @@ static void on_peer_float(uint32_t peer_id, const struct sockaddr *addr,
 
 	int slot = slot_by_peer_id(ctx, peer_id);
 
-	if (slot < 0 || addrlen > sizeof(ctx->slots[slot]->cfg.peer_addr))
+	if (slot < 0 ||
+	    (size_t)addrlen > sizeof(ctx->slots[slot]->cfg.peer_addr))
 		return;
 
 	memcpy(&ctx->slots[slot]->cfg.peer_addr, addr, addrlen);
