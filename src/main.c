@@ -735,8 +735,8 @@ static int setup_remote(struct app_ctx *ctx, struct remote_slot *rs,
 		snprintf(rs->group, sizeof(rs->group), "@%s", pe->name);
 	else
 		snprintf(rs->group, sizeof(rs->group), "%s", rs->label);
-#ifdef _WIN32 /* ovpn-dco-win carries UDP only */
-	if (rs->proto == UVPN_PROTO_TCP) {
+#ifdef _WIN32 /* ovpn-dco-win carries UDP only; udco has TCP too */
+	if (rs->proto == UVPN_PROTO_TCP && !ldco_is_userspace(NULL)) {
 		plogmsg(rs->label, "TCP is not supported on Windows, skipping\n");
 		return 1;
 	}
