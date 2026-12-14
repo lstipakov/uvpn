@@ -190,8 +190,10 @@ and ignored, unless uvpn runs under uvpn-service, which applies them (see
 names, blocks DNS outside the tunnel, in a split tunnel too. A server
 reached on port 53 is cut by that block. Ctrl+C stops uvpn.
 
-Not on Windows yet: TCP transports, `SIGHUP` reloads, managed-tun mode and
-the userspace backend.
+With `LIBDCO_BACKEND=userspace` uvpn runs libdco's userspace data plane on
+the adapter uvpn-service passes it (`--helper`, `--dco-handle`), which
+carries TCP transports too. Not on Windows yet: `SIGHUP` reloads and
+managed-tun mode.
 
 ## Testing
 
