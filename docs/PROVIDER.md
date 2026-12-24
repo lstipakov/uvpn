@@ -160,7 +160,11 @@ clock. A sign-in that timed out is also sent `ev=user action=cancel`.
   the host has stopped the tunnel; a failure as `ev=tunnel ... error=`,
   which the GUI shows. The provider does not connect again until the
   user's Connect or Sign in (and the host holds back a `tunnel-up` after
-  the user's Disconnect anyway).
+  the user's Disconnect anyway). One exception: when the controller,
+  asked at once after the failure, says the device failed a check, the
+  failure was the check's. The provider sends `tunnel-down
+  reason=posture`, and `tunnel-up` when the check passes; the host
+  refuses it with `EPERM` if the user stopped the tunnel meanwhile.
 - **Its session** (tokens, keys) it keeps itself, protected for its
   user, so that a restart of the provider finds the user signed in.
 
