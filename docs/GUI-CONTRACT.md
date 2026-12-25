@@ -111,6 +111,7 @@ back to `error.generic`.
 | `error` | the tunnel failed |
 | `suspended` | the controller paused the user (`tunnel-down`) |
 | `posture` | the device failed the organisation's check (`tunnel-down`) |
+| `starting` | the provider prepares a start (`tunnel-down`, PROVIDER.md); no default text, so `error.generic` unless the flavour has `reason.starting` |
 
 ## 5. The flavour file
 
