@@ -1037,6 +1037,29 @@ static void test_sizes(void)
 	CHECK(o.failed && !strcmp(buf, "ev=tunnel\n"));
 }
 
+/* a zero byte in the head: phost would read a value to there, and another
+ * reader past it.  In a profile it is the platform's check's */
+static void test_zero(void)
+{
+	static const char head[] = "op=account-set\nid=3\nstate=signed-in\0x\n";
+	static const char bare[] = "op=account-set\nstate=signed-in\n\0";
+	static const char in_id[] = "op=log\nid=ab\0cd\ntext=x\n";
+	static const char body[] = "op=tunnel-up\n\nremote x\0y\n";
+	struct ph_host h;
+
+	ph_init(&h);
+	ph_request(&h, head, sizeof(head) - 1, &DOWN, NULL, 1000, &g_r);
+	CHECK(!strcmp(took(), "EINVAL") && !has(g_reply, "id=") &&
+	      h.state == PH_SIGNED_OUT);
+	/* one in the id would answer another request */
+	ph_request(&h, in_id, sizeof(in_id) - 1, &DOWN, NULL, 1000, &g_r);
+	CHECK(!strcmp(took(), "EINVAL") && !has(g_reply, "id="));
+	ph_request(&h, bare, sizeof(bare) - 1, &DOWN, NULL, 1000, &g_r);
+	CHECK(!strcmp(took(), "EINVAL"));
+	ph_request(&h, body, sizeof(body) - 1, &DOWN, NULL, 1000, &g_r);
+	CHECK(!strcmp(took(), "") && g_r.action == PH_START);
+}
+
 int main(void)
 {
 	test_rules();
@@ -1053,6 +1076,7 @@ int main(void)
 	test_reason_and_id();
 	test_disk();
 	test_sizes();
+	test_zero();
 	test_copy();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;

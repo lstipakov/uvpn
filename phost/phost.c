@@ -562,6 +562,15 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 	char op[32], id[34];
 	reply_init(r);
 	h->heard = 1;
+	/* a key's value would end there for phost, not for another reader; an
+	 * id's too, so the reply has none */
+	const char *body;
+	size_t blen;
+	ph_body(msg, len, &body, &blen);
+	if (memchr(msg, 0, body ? (size_t)(body - msg) : len)) {
+		refused(r, "EINVAL", "a zero byte");
+		return;
+	}
 	/* an id longer than 32 bytes cut would answer another request */
 	get(msg, len, "id", id, sizeof(id));
 	if (strlen(id) > 32) {
