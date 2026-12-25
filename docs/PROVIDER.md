@@ -39,6 +39,9 @@ sides ignore keys and events they do not know; an unknown op is
 | `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`], with `signing-in` [`url`], [`press=N`] | `EINVAL`, `ENOTSUP` (a `url`, on a host whose provider opens its page itself), `EPERM` (a `url` the user did not press Sign in for), `ESTALE` (Sign in was pressed since) |
 | `disk-encryption` | | `ENOTSUP` (not on this platform), `EINVAL` (no `id`), `EBUSY` (a read under way), `ETIMEDOUT`, `EIO` |
 
+On a host with seats (below) all but `disk-encryption` also have
+`seat=N`, and the error `ESTALE`.
+
 **`tunnel-up`** starts the managed tunnel with the profile, or replaces
 the provider's own. The hold and the owner are checked first; a profile
 that cannot run sets the tunnel's reason, unless a tunnel of the
@@ -83,6 +86,9 @@ user's GUI shows: what it did that the host cannot see (the browser
 opened, the controller's answer). One line, cut at 256 bytes. Never a
 token, a key or a password: the user and support read it.
 
+A line sent with nobody there (at boot, say) is the device's: no user's
+GUI shows it.
+
 The host logs the rest of the flow itself, for the same user only: the
 provider started or exited, each request (a profile only by its size),
 each event, the user's presses and refusals.
@@ -124,8 +130,8 @@ user's session. The GUI shows the page's host, asks, and opens it.
 A page or a redirect on 127.0.0.1 is the provider's to secure: any user
 of the device can reach the port.
 
-**`disk-encryption`** asks the host for a fact the provider cannot read
-as the user: each fixed volume's encryption. The host reads it only when
+**`disk-encryption`** asks the host for a fact the provider may have no
+right to read: each fixed volume's encryption. The host reads it only when
 its provider asks, and for no one else; it may answer from a read of
 the last few seconds. The request needs an `id`, as its reply comes
 later. The `ok` reply's body has a line a volume, possibly none, the
@@ -156,11 +162,12 @@ not known, never as encrypted.
 The host reads with its own rights because the platform's documented
 interface needs them (on Windows, administrator), and an undocumented
 one is no ground for a security decision. The facts are only as
-trustworthy as the provider that passes them on, which runs as the
-user: they are not attestation.
+trustworthy as the provider that passes them on: they are not
+attestation.
 
-Until the provider sends anything after it started, the GUI shows the
-account as `starting`: Sign in, Cancel and Connect are refused
+Until the provider sends anything after it started (with seats: an
+`account-set` for the user who is there), the GUI shows the account as
+`starting`: Sign in, Cancel and Connect are refused
 (`EAGAIN`), while Disconnect, Sign out and Remove this device are
 carried out. While no provider is connected (`no-provider`) only
 Disconnect is: the others are the provider's to do.
@@ -170,7 +177,8 @@ Disconnect is: the others are the provider's to do.
 | ev | keys | when |
 |---|---|---|
 | `tunnel` | `state=down/connecting/up`, `owner=self` (the provider's managed tunnel), `other` (any other, the user's own by hand included) or `none`, [`error`] | the tunnel changed, or the provider (re)started; `error` for a start that failed or a tunnel that ended by itself (the GUI shows it) |
-| `user` | `action=sign-in/cancel/connect/disconnect/sign-out/remove-device`; `sign-in` with `press=N` where the host takes a `url` | the user pressed it in the GUI |
+| `user` | `action=sign-in/cancel/connect/disconnect/sign-out/remove-device`, with seats `seat=N`; `sign-in` with `press=N` where the host takes a `url` | the user pressed it in the GUI |
+| `seat` | `seat=N`, [`user-id`] | on a host with seats (below): who is at the device changed, or the provider (re)connected; no `user-id`: nobody |
 | `shutdown` | | the host stops: a provider it started exits within 5 seconds; one that connected to it closes the connection, and connects again when the host is back |
 
 The host carries out `disconnect` itself, and stops the managed tunnel
@@ -190,6 +198,55 @@ follows the user even when the provider hangs. An account still
 `account-set` that entered or repeated that state becomes `signed-out`
 with `error=timeout`; nothing else the provider sends restarts the
 clock. A sign-in that timed out is also sent `ev=user action=cancel`.
+
+## Seats
+
+Where one provider serves every user of the device, as a service does,
+the host tells it who is there: the **seat**. Its provider hears `ev=seat`
+before anything else. Where the provider belongs to one user, as in a
+phone's app, there are no seats, and this section does not apply.
+
+The seat is the user the host serves now: there is one tunnel, so one at
+a time. `user-id` names that user as the platform does (on Windows, the
+SID), in at most 184 bytes; compare it whole, and read nothing into it.
+Without it nobody is there. `seat` is a number, new on each change:
+another user, nobody, or the same user signed in to the device again. It
+is up to 10 digits and starts anywhere: the provider repeats it as it
+came.
+
+- **Each request but `disk-encryption` carries `seat=N`**, the one it is
+  for. The host refuses one that is not the seat's now, or any but `log`
+  while nobody is there, with `ESTALE`, and does nothing: it was sent
+  before the provider heard of the change. The provider drops it. So what
+  one user's sign-in comes to is never the next one's.
+- **`ev=user` carries `seat=N`** too: whose press it is. The provider
+  acts on it for that user, also when the seat has changed since (a
+  device to remove is still to be removed), and for no other. The host
+  sends the last user's presses before the next `ev=seat`.
+- **`ev=tunnel`** is for the last seat told: events come in order.
+- **On a change** the host stops the managed tunnel, forgets the account
+  and the reasons, and sends `ev=seat`, then `ev=tunnel`. The GUI shows
+  the account as `starting` until the provider sends an `account-set` for
+  the new seat, signed out too; then `tunnel-up` if that user is to be
+  connected. A tunnel of the last user's may still be on its way down: a
+  `tunnel-up` waits for it.
+- **When the connection is lost** the managed tunnel goes on, the GUI
+  shows the account as `no-provider`, and the provider connects again,
+  waiting longer each time, a minute at most. It drops the work it had
+  under way for the host, as nothing from before counts: it hears
+  `ev=seat` and `ev=tunnel` anew, and says the account again.
+- **A user's stop** (Disconnect, Sign out, Remove this device) stays
+  theirs over a change: when they are back a `tunnel-up` is `EPERM` until
+  their Connect or Sign in. The host keeps it for the last 8 users who
+  stopped, and not over its own restart: a provider that is to respect it
+  then too keeps it itself.
+- **`disk-encryption` is of the device**, not of a user: it is answered
+  with nobody there, and over a change.
+- What the provider keeps for one user must not reach another. A sign-in
+  under way when its user leaves is given up, or finished without a word
+  to the host.
+
+Without seats there is no `ev=seat`, and a `seat` key is ignored.
 
 ## What a provider does
 
@@ -216,18 +273,19 @@ clock. A sign-in that timed out is also sent `ev=user action=cancel`.
   the host has stopped the tunnel; a failure as `ev=tunnel ... error=`,
   which the GUI shows. The provider does not connect again until the
   user's Connect or Sign in (and the host holds back a `tunnel-up` after
-  the user's Disconnect anyway). One exception: when the controller,
-  asked at once after the failure, says the device failed a check, the
-  failure was the check's. The provider sends `tunnel-down
-  reason=posture`, and `tunnel-up` when the check passes; the host
+  the user's Disconnect too, until it restarts itself).
+  One exception: when the controller, asked at once after the failure,
+  says the device failed a check, the failure was the check's. The
+  provider sends `tunnel-down reason=posture`, and `tunnel-up` when the check passes; the host
   refuses it with `EPERM` if the user stopped the tunnel meanwhile.
-- **Its session** (tokens, keys) it keeps itself, protected for its
-  user, so that a restart of the provider finds the user signed in.
+- **Its session** (tokens, keys) it keeps itself, where no other user of
+  the device can read it, so that a restart of the provider finds the
+  user signed in.
 
 ## The rules
 
-The provider is trusted code running as the user, but what it can make
-the host do is bounded:
+The provider is trusted code, but what it can make the host do is
+bounded, whatever account it runs under:
 
 - **The profile** is checked as an imported one is: nothing that reads
   a file, none of the host's own options. A provider can make a tunnel
@@ -237,8 +295,11 @@ the host do is bounded:
 - **The hold:** a provider may connect whenever it has a profile, unless
   the user's last action was Disconnect, Sign out or Remove this device;
   it may always disconnect (`tunnel-down`, or signed out), which sets no
-  hold. The user's Connect or Sign in clears it, or a new login session;
-  a restart of the provider does not.
+  hold. The user's Connect or Sign in clears it, or a restart of the
+  host, or, without seats, a new login session; a restart of the provider
+  does not.
+- **The seat:** on a host with seats, only what is sent for the user who
+  is there now counts.
 - **The sign-in page:** one for each Sign in the user presses, and opened
   only after they are asked.
 - **Facts:** the host reads for the provider only what this document
@@ -255,8 +316,11 @@ the host do is bounded:
 - **Windows** (uvpn-windows): uvpn-service runs the provider as a
   separate program an administrator installed, for the user at the
   console, with that user's token, over a private pipe, so that its code
-  stays out of the service and never runs as SYSTEM. uvpn-windows'
-  `docs/PROVIDER.md` has the process details.
+  stays out of the service and never runs as SYSTEM. So today it has no
+  seats, and opens its page itself. uvpn-windows' `docs/PROVIDER.md` has
+  the process details. Planned instead: the provider a service under an
+  account of its own, which connects to uvpn-service, with seats and
+  `url`.
 - **Android** (planned): the provider compiled into each vendor's
   branded build, and the app its host, with phost in-process; a stub
   provider as the example. The hold matters there too: the OS can start
@@ -265,5 +329,5 @@ the host do is bounded:
 
 ## Open questions
 
-1. Several users at once (Windows version 1 follows the console only).
+1. Several users at once: one tunnel, so one seat at a time.
 2. A tunnel whose provider went silent keeps running; a lease is later.

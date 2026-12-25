@@ -75,7 +75,7 @@ static const char *took(void)
 static const char *press(struct ph_host *h, const char *action,
 			 const struct ph_tunnel *t, uint64_t now)
 {
-	ph_press(h, action, t, now, &g_r);
+	ph_press(h, h->user_id, action, t, now, &g_r);
 	return took();
 }
 
@@ -90,7 +90,7 @@ static const char *req(struct ph_host *h, const char *msg,
 static const char *status(struct ph_host *h, uint64_t now)
 {
 	OUT(o, PH_STATUS_MAX);
-	ph_status(h, now, &o);
+	ph_status(h, h->user_id, now, &o);
 	snprintf(g_status, sizeof(g_status), "%s", o.p);
 	return g_status;
 }
@@ -401,7 +401,7 @@ static void test_edges(void)
 	      strlen(h.user) == PH_TEXT && strlen(h.org) == PH_TEXT &&
 	      strlen(h.text) == PH_TEXT);
 	OUT(o, PH_STATUS_MAX);
-	ph_status(&h, t, &o);
+	ph_status(&h, NULL, t, &o);
 	CHECK(!o.failed && o.len > 3 * PH_TEXT &&
 	      strstr(o.p, "account-user=uuuu") &&
 	      strstr(o.p, "account-org=oooo") &&
@@ -951,7 +951,7 @@ static void test_disk(void)
 static struct ph_reply pressed(struct ph_host *h, const char *action)
 {
 	struct ph_reply r;
-	ph_press(h, action, &DOWN, 1000, &r);
+	ph_press(h, NULL, action, &DOWN, 1000, &r);
 	return r;
 }
 
@@ -996,6 +996,335 @@ static void test_gone(void)
 	reset(&ev);
 	ph_tick(&h, 1002 + PH_BUSY_MS, &ev, &reply);
 	CHECK(!ev.len);
+}
+
+static const char *seat_event(const struct ph_host *h)
+{
+	OUT(o, PH_MSG_MAX);
+	ph_event_seat(h, &o);
+	snprintf(g_event, sizeof(g_event), "%s", o.failed ? "" : o.p);
+	return g_event;
+}
+
+/* one provider for every user: whose a message is */
+static void test_seat(void)
+{
+	static const char ANN[] = "S-1-5-21-1-2-3-1001";
+	static const char BOB[] = "S-1-5-21-1-2-3-1002";
+	static const char *const others[] = {
+		"op=log\ntext=x\nseat=1\n",
+		"op=account-set\nstate=signed-in\nuser=ann\nseat=1\n",
+		"op=tunnel-down\nreason=posture\nseat=1\n",
+		"op=tunnel-up\nseat=1\n\nremote x\n",
+		/* none, and not quite the number */
+		"op=account-set\nstate=signed-in\n",
+		"op=account-set\nstate=signed-in\nseat=\n",
+		"op=account-set\nstate=signed-in\nseat=03\n",
+		"op=account-set\nstate=signed-in\nseat=30\n",
+		"op=account-set\nstate=signed-in\nseat=3x\n",
+		"op=account-set\nstate=signed-in\nseat=4294967299\n",
+		"op=account-set\nstate=signed-in\nseat=300000000000000\n",
+		/* the first of two counts */
+		"op=account-set\nstate=signed-in\nseat=1\nseat=3\n",
+		/* a body's is not the message's */
+		"op=tunnel-up\n\nseat=3\n",
+	};
+	struct ph_host h, fresh;
+
+	/* before anyone is there: nobody, and no provider */
+	ph_init_seats(&h, 0);
+	h.reads = PH_READS_DISK;
+	h.opens_url = 1;
+	CHECK(!strcmp(seat_event(&h), "ev=seat\nseat=0\n"));
+	CHECK(!status(&h, 1000)[0]);
+	CHECK(!strcmp(req(&h, TUNNEL, &DOWN, 1000), "ESTALE"));
+	/* a line of the provider's own, before anyone signs in */
+	CHECK(!strcmp(req(&h, "op=log\ntext=boot\nseat=0\n", &DOWN, 1000),
+		      "") &&
+	      !strcmp(g_r.log, "boot"));
+	h.log_since = h.log_lines = 0;
+	CHECK(!strcmp(req(&h, "op=tunnel-up\nseat=0\n\nremote x\n", &DOWN,
+			  1000),
+		      "ESTALE") &&
+	      g_r.action == PH_NONE);
+	CHECK(!strcmp(press(&h, "remove-device", &DOWN, 1000), "ESTALE") &&
+	      !g_event[0] && !h.held);
+
+	ph_seat(&h, ANN);
+	CHECK(has(status(&h, 1000), "account=no-provider"));
+	ph_restarted(&h);
+	CHECK(!strcmp(seat_event(&h),
+		      "ev=seat\nseat=1\nuser-id=S-1-5-21-1-2-3-1001\n"));
+	CHECK(!strcmp(status(&h, 1000), "managed=1\naccount=starting\n"));
+	/* a line for the log is no word on the account */
+	CHECK(!strcmp(req(&h, "op=log\ntext=x\nseat=1\n", &DOWN, 1000), ""));
+	CHECK(!strcmp(status(&h, 1000), "managed=1\naccount=starting\n"));
+	CHECK(!strcmp(req(&h,
+			  "op=account-set\nstate=signed-in\nenrolled=1\n"
+			  "user=ann\norganisation=x\nseat=1\n",
+			  &DOWN, 1000),
+		      ""));
+	CHECK(has(status(&h, 1000), "account-user=ann"));
+	/* a press names its seat, one phost makes itself too */
+	CHECK(!strcmp(press(&h, "disconnect", &UP, 1000), "") && h.held);
+	CHECK(!strcmp(g_event, "ev=user\naction=disconnect\nseat=1\n"));
+	CHECK(!strcmp(press(&h, "sign-in", &DOWN, 1000), ""));
+	OUT(ev, PH_MSG_MAX);
+	OUT(none, PH_MSG_MAX);
+	ph_tick(&h, 1001 + PH_BUSY_MS, &ev, &none);
+	CHECK(!strcmp(ev.p, "ev=user\naction=cancel\nseat=1\n"));
+	press(&h, "remove-device", &UP, 1000);
+	CHECK(!strcmp(g_event, "ev=user\naction=remove-device\nseat=1\n"));
+	press(&h, "sign-in", &DOWN, 1000);
+	CHECK(!strcmp(g_event, "ev=user\naction=sign-in\npress=2\nseat=1\n"));
+	press(&h, "disconnect", &DOWN, 1000);
+
+	/* to Bob: all is as it would be with no Ann before him */
+	ph_seat(&h, BOB);
+	ph_init_seats(&fresh, 1);
+	fresh.reads = PH_READS_DISK;
+	fresh.opens_url = 1;
+	ph_restarted(&fresh);
+	ph_seat(&fresh, BOB);
+	fresh.log_since = h.log_since; /* the provider's, not Ann's */
+	fresh.log_lines = h.log_lines;
+	fresh.press = 2; /* a number is never one's before */
+	CHECK(!strcmp(h.held_ids[0], ANN));
+	memcpy(fresh.held_ids[0], h.held_ids[0], sizeof(fresh.held_ids[0]));
+	CHECK(h.log_lines == 1 && !memcmp(&h, &fresh, sizeof(h)));
+	CHECK(!strcmp(seat_event(&h),
+		      "ev=seat\nseat=2\nuser-id=S-1-5-21-1-2-3-1002\n"));
+	/* Ann's GUI still runs: it sees nothing of Bob's, and presses nothing */
+	req(&h, "op=account-set\nstate=signed-in\nuser=bob\nseat=2\n", &DOWN,
+	    1000);
+	static const char *const callers[] = { ANN, "", NULL,
+					       "S-1-5-21-1-2-3-10022" };
+	static const char *const actions[] = { "sign-in",	"cancel",
+					       "connect",	"sign-out",
+					       "remove-device", "disconnect" };
+	for (size_t i = 0; i < sizeof(callers) / sizeof(*callers); i++) {
+		const struct ph_host was = h;
+		OUT(o, PH_STATUS_MAX);
+		ph_status(&h, callers[i], 1000, &o);
+		CHECK(!o.len && !o.failed);
+		for (size_t j = 0; j < sizeof(actions) / sizeof(*actions);
+		     j++) {
+			ph_press(&h, callers[i], actions[j], &UP, 1000, &g_r);
+			CHECK(!strcmp(took(), "ESTALE") && !g_event[0] &&
+			      g_r.action == PH_NONE);
+		}
+		CHECK(!memcmp(&was, &h, sizeof(h)));
+	}
+	CHECK(has(status(&h, 1000), "account-user=bob"));
+
+	/* and back: what Ann stopped stays stopped, until she connects */
+	CHECK(!strcmp(req(&h, "op=tunnel-up\nseat=2\n\nremote x\n", &DOWN,
+			  1000),
+		      ""));
+	ph_seat(&h, ANN);
+	CHECK(h.seat == 3 && h.held);
+	CHECK(!strcmp(req(&h, "op=tunnel-up\nseat=3\n\nremote x\n", &DOWN,
+			  1000),
+		      "EPERM"));
+	h.heard = 1;
+	CHECK(!strcmp(press(&h, "connect", &DOWN, 1000), "") && !h.held);
+	h.heard = 0;
+
+	/* what was sent for the seat before, or for none, changes nothing: the
+	 * same user's too */
+	for (size_t i = 0; i < sizeof(others) / sizeof(*others); i++) {
+		const struct ph_host was = h;
+		CHECK(!strcmp(req(&h, others[i], &UP, 1000), "ESTALE"));
+		CHECK(g_r.action == PH_NONE && !g_r.log[0]);
+		CHECK(!memcmp(&was, &h, sizeof(h)));
+	}
+	/* an op not known is that, whoever is there */
+	CHECK(!strcmp(req(&h, "op=bogus\n", &UP, 1000), "ENOTSUP"));
+	CHECK(!strcmp(press(&h, "sign-in", &DOWN, 1000), "EAGAIN"));
+	CHECK(!strcmp(req(&h, "op=tunnel-up\nseat=3\n\nremote x\n", &DOWN,
+			  1000),
+		      "") &&
+	      g_r.action == PH_START);
+	/* the last user's tunnel, up or on its way down, is no news of this
+	 * one's: not that it goes, nor that it fails.  It is replaced */
+	const struct ph_tunnel going = { PH_DOWN, PH_SELF, 0 };
+	struct ph_host next;
+	for (int i = 0; i < 2; i++) {
+		next = h;
+		ph_seat(&next, BOB);
+		CHECK(!strcmp(req(&next,
+				  "op=account-set\nstate=signed-out\nseat=4\n",
+				  i ? &UP : &going, 1000),
+			      "") &&
+		      g_r.action == PH_STOP && !next.reason[0]);
+		OUT(failed, PH_MSG_MAX);
+		ph_tunnel_failed(&next, &DOWN, "Ann's secret", &failed);
+		CHECK(!has(failed.p, "error=") && has(failed.p, "state=down") &&
+		      !next.reason[0]);
+		/* nor if it had just come up */
+		ph_tunnel_up(&next);
+		reset(&failed);
+		ph_tunnel_failed(&next, &DOWN, "Ann's secret", &failed);
+		CHECK(!has(failed.p, "error=") && !next.reason[0]);
+		/* this one's own is */
+		req(&next, "op=tunnel-up\nseat=4\n\nbad\n", &UP, 1000);
+		CHECK(!strcmp(next.reason, "error"));
+		req(&next, "op=tunnel-up\nseat=4\n\nremote x\n", &going, 1000);
+		reset(&failed);
+		ph_tunnel_failed(&next, &DOWN, "no route", &failed);
+		CHECK(has(failed.p, "error=no route") &&
+		      !strcmp(next.reason, "error"));
+		ph_tunnel_up(&next);
+		req(&next, "op=account-set\nstate=signed-out\nseat=4\n", &UP,
+		    1000);
+		CHECK(!strcmp(next.reason, "signed-out"));
+	}
+	/* an id that would be sent as another's is nobody's */
+	next = h;
+	CHECK(!ph_seat(&next, "S-1-5-21-1\n2") && !next.user_id[0]);
+	CHECK(ph_seat(&next, "") && ph_seat(&next, NULL) && !next.user_id[0]);
+	CHECK(!strcmp(req(&h, "op=tunnel-up\nseat=3\n\nremote x\n", &going,
+			  1000),
+		      "") &&
+	      g_r.action == PH_START);
+	CHECK(!strcmp(press(&h, "disconnect", &UP, 1000), "") && h.held);
+
+	/* the provider gone, and back: the seat and the hold stay */
+	ph_gone(&h);
+	CHECK(!strcmp(status(&h, 1000), "managed=1\naccount=no-provider\n"));
+	CHECK(!strcmp(press(&h, "connect", &DOWN, 1000), "EAGAIN"));
+	/* what the provider must do is refused, not lost; the disconnect is
+	 * the host's own, and tells nobody */
+	CHECK(!strcmp(press(&h, "sign-out", &UP, 1000), "EAGAIN") &&
+	      g_r.action == PH_NONE);
+	CHECK(!strcmp(press(&h, "remove-device", &UP, 1000), "EAGAIN") &&
+	      h.state != PH_REMOVING);
+	h.held = 0;
+	CHECK(!strcmp(press(&h, "disconnect", &UP, 1000), "") && h.held &&
+	      g_r.action == PH_STOP && !g_r.event.len);
+	/* nor is a sign-in that timed out told */
+	h.cancel_due = 1;
+	OUT(tick, PH_MSG_MAX);
+	OUT(tock, PH_MSG_MAX);
+	ph_tick(&h, 1000, &tick, &tock);
+	CHECK(!tick.len && !h.cancel_due);
+	ph_restarted(&h);
+	CHECK(h.seat == 3 && h.held && has(seat_event(&h), "seat=3\n"));
+	CHECK(has(status(&h, 1000), "account=starting"));
+
+	/* the stops of the last PH_HELD users are kept, the oldest goes */
+	next = h;
+	for (int i = 0; i <= PH_HELD; i++) {
+		char u[8];
+		snprintf(u, sizeof(u), "u%d", i);
+		ph_seat(&next, u);
+		press(&next, "disconnect", &DOWN, 1000);
+	}
+	ph_seat(&next, "u1");
+	CHECK(next.held);
+	next.held = 0; /* and one taken back is not kept */
+	ph_seat(&next, "u0");
+	CHECK(!next.held);
+	ph_seat(&next, "u1");
+	CHECK(!next.held);
+	ph_seat(&next, "u2");
+	CHECK(next.held);
+	ph_seat(&next, "u8");
+	CHECK(next.held);
+
+	/* nobody: no message is anyone's */
+	ph_seat(&h, NULL);
+	CHECK(!strcmp(seat_event(&h), "ev=seat\nseat=4\n"));
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-in\nseat=4\n",
+			  &DOWN, 1000),
+		      "ESTALE") &&
+	      !h.heard);
+
+	/* one too long names nobody, rather than someone else */
+	char id[PH_USER_ID + 2];
+	memset(id, '1', sizeof(id));
+	id[PH_USER_ID + 1] = '\0';
+	CHECK(!ph_seat(&h, id) && !h.user_id[0]);
+	id[PH_USER_ID] = '\0';
+	CHECK(ph_seat(&h, id));
+	CHECK(!strcmp(h.user_id, id) && has(seat_event(&h), id));
+
+	/* any number is one, the last and 0 too */
+	ph_init_seats(&h, UINT32_MAX - 1);
+	ph_restarted(&h);
+	ph_seat(&h, ANN);
+	CHECK(!strcmp(req(&h,
+			  "op=account-set\nstate=signed-in\n"
+			  "seat=4294967295\n",
+			  &DOWN, 1000),
+		      ""));
+	ph_seat(&h, BOB);
+	CHECK(!strcmp(req(&h,
+			  "op=account-set\nstate=signed-in\n"
+			  "seat=4294967295\n",
+			  &DOWN, 1000),
+		      "ESTALE"));
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-in\n", &DOWN, 1000),
+		      "ESTALE"));
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-in\nseat=0\n",
+			  &DOWN, 1000),
+		      ""));
+
+	/* without seats a seat= is a key not known, and a press has none */
+	ph_init(&h);
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-in\nseat=9\n",
+			  &DOWN, 1000),
+		      ""));
+	press(&h, "disconnect", &UP, 1000);
+	CHECK(!strcmp(g_event, "ev=user\naction=disconnect\n"));
+}
+
+/* the disks are the device's: read with nobody there, and over a change */
+static void test_seat_disk(void)
+{
+	static const struct ph_volume v = { "C:", 1, 1, 1, NULL };
+	struct ph_host h;
+
+	ph_init_seats(&h, 7);
+	h.reads = PH_READS_DISK;
+	ph_restarted(&h);
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=7\n", &DOWN, 1000), "") &&
+	      g_r.action == PH_READ_DISK);
+	uint32_t n = g_r.read;
+	ph_seat(&h, "S-1-5-21-1");
+	CHECK(!h.heard);
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=8\n", &DOWN, 1000),
+		      "EBUSY"));
+	OUT(o, PH_READ_MAX);
+	ph_read_done(&h, n, NULL, &v, 1, &o);
+	CHECK(has(o.p, "id=7\nstatus=ok\n") && has(o.p, "volume=C:"));
+	/* nor is it a word on the account */
+	CHECK(has(status(&h, 1000), "account=starting"));
+
+	/* one never answered times out over a change too */
+	CHECK(!strcmp(req(&h, "op=disk-encryption\nid=9\n", &DOWN, 2000), ""));
+	ph_seat(&h, NULL);
+	OUT(ev, PH_MSG_MAX);
+	reset(&o);
+	ph_tick(&h, 2000 + PH_READ_MS, &ev, &o);
+	CHECK(!ev.len && has(o.p, "id=9\n") && has(o.p, "errno=ETIMEDOUT"));
+
+	/* a provider that has gone waits for no answer */
+	req(&h, "op=disk-encryption\nid=10\n", &DOWN, 3000);
+	n = g_r.read;
+	ph_gone(&h);
+	reset(&o);
+	ph_read_done(&h, n, NULL, &v, 1, &o);
+	CHECK(!o.len);
+
+	/* a flood of log lines gets no new allowance from a change */
+	ph_seat(&h, "S-1-5-21-1");
+	h.log_since = 1000;
+	h.log_lines = PH_LOG_LINES;
+	ph_seat(&h, "S-1-5-21-2");
+	char msg[64];
+	snprintf(msg, sizeof(msg), "op=log\ntext=x\nseat=%u\n", h.seat);
+	CHECK(!strcmp(req(&h, msg, &DOWN, 1001), "EAGAIN"));
 }
 
 /* the page of the last Sign in, as the provider sends it */
@@ -1330,6 +1659,16 @@ static void test_url(void)
 		CHECK(!strcmp(req(&h, line, &DOWN, t), in_time ? "" : "EPERM"));
 	}
 
+	/* a new user has pressed nothing */
+	sign_in(&h);
+	set_url(&h, A);
+	ph_seat(&h, "S-1-5-21-1");
+	CHECK(!h.url[0]);
+	snprintf(line, sizeof(line),
+		 "op=account-set\nstate=signing-in\nseat=1\npress=%u\nurl=%s\n",
+		 (unsigned)h.press, A);
+	CHECK(!strcmp(req(&h, line, &DOWN, 1000), "EPERM"));
+
 	/* a host that opens no page tells no press, and looks at none */
 	ph_init(&h);
 	sign_in(&h);
@@ -1348,7 +1687,7 @@ static void test_copy(void)
 	/* filled in place, copied, the original overwritten: an old reply,
 	 * pointing into itself, would say xxx */
 	struct ph_reply r, c;
-	ph_press(&h, "sign-in", &DOWN, 1000, &r);
+	ph_press(&h, NULL, "sign-in", &DOWN, 1000, &r);
 	CHECK(!strcmp(r.event.p, "ev=user\naction=sign-in\n") &&
 	      r.event.len == strlen(r.event.p) && !r.event.failed);
 	CHECK(has(r.text.p, "status=ok"));
@@ -1384,12 +1723,12 @@ static void test_sizes(void)
 	memset(h.reason, 'r', 32);
 	memset(h.reason_text, 'w', PH_TEXT);
 	OUT(st, PH_STATUS_MAX);
-	ph_status(&h, 1000, &st);
+	ph_status(&h, NULL, 1000, &st);
 	CHECK(!st.failed && st.len > 4 * PH_TEXT);
 	h.state = PH_SIGNING_IN;
 	memset(h.url, 'h', PH_URL);
 	reset(&st);
-	ph_status(&h, 1000, &st);
+	ph_status(&h, NULL, 1000, &st);
 	CHECK(!st.failed && st.len > 4 * PH_TEXT + PH_URL);
 
 	/* a reply: the longest id, a platform's message of any length */
@@ -1490,6 +1829,8 @@ int main(void)
 	test_reason_and_id();
 	test_disk();
 	test_gone();
+	test_seat();
+	test_seat_disk();
 	test_url();
 	test_sizes();
 	test_zero();

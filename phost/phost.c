@@ -6,6 +6,7 @@
 
 #include "phost.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -275,6 +276,66 @@ void ph_gone(struct ph_host *h)
 	h->gone = 1;
 }
 
+void ph_init_seats(struct ph_host *h, uint32_t first)
+{
+	ph_init(h);
+	h->seats = 1;
+	h->seat = first;
+	h->gone = 1;
+}
+
+/* who is there, on a host with seats, is @user_id */
+static int is_there(const struct ph_host *h, const char *user_id)
+{
+	return user_id && h->user_id[0] && !strcmp(h->user_id, user_id);
+}
+
+/* The seat's user leaves: whether the hold is on is kept for them */
+static void keep_hold(struct ph_host *h)
+{
+	int i = 0;
+
+	while (i < PH_HELD - 1 && strcmp(h->held_ids[i], h->user_id))
+		i++;
+	/* theirs, or the oldest, goes; the ones before it move down */
+	if (h->held) {
+		memmove(h->held_ids[1], h->held_ids[0],
+			(size_t)i * sizeof(h->held_ids[0]));
+		memcpy(h->held_ids[0], h->user_id, sizeof(h->held_ids[0]));
+	} else if (!strcmp(h->held_ids[i], h->user_id)) {
+		memmove(h->held_ids[i], h->held_ids[i + 1],
+			(size_t)(PH_HELD - 1 - i) * sizeof(h->held_ids[0]));
+		memset(h->held_ids[PH_HELD - 1], 0, sizeof(h->held_ids[0]));
+	}
+}
+
+int ph_seat(struct ph_host *h, const char *user_id)
+{
+	char id[PH_USER_ID + 1] = "";
+	int fits = 1;
+
+	/* cut, or with a line break dropped, it would name another user */
+	if (user_id &&
+	    (strlen(user_id) > PH_USER_ID || strpbrk(user_id, "\r\n")))
+		fits = 0;
+	else if (user_id)
+		copy(id, sizeof(id), user_id);
+	if (h->user_id[0])
+		keep_hold(h);
+	/* the user's part, as ph_init leaves it */
+	memset(h, 0, offsetof(struct ph_host, log_since));
+	h->state = PH_SIGNED_OUT;
+	h->old_tunnel = 1;
+	h->seats = 1;
+	h->seat++; /* round past the last */
+	memset(h->user_id, 0, sizeof(h->user_id));
+	copy(h->user_id, sizeof(h->user_id), id);
+	for (int i = 0; id[0] && i < PH_HELD; i++)
+		if (!strcmp(h->held_ids[i], id))
+			h->held = 1;
+	return fits;
+}
+
 /* signing-in and removing wait for the provider, for PH_BUSY_MS at most */
 static int waiting(enum ph_account s)
 {
@@ -331,12 +392,13 @@ static void tunnel_up(struct ph_host *h, const char *msg, size_t len,
 	 * the provider's, or a start, goes on */
 	if (!plen || profile_error) {
 		const char *why = plen ? profile_error : "no profile";
-		if (!t->starting &&
-		    !(t->owner == PH_SELF && t->state != PH_DOWN))
+		if (!t->starting && (h->old_tunnel || !(t->owner == PH_SELF &&
+							t->state != PH_DOWN)))
 			ph_tunnel_reason(h, "error", why);
 		refused(r, "EINVAL", why);
 		return;
 	}
+	h->old_tunnel = 0; /* from here on it is this user's */
 	r->action = PH_START;
 	r->profile = profile;
 	r->profile_len = plen;
@@ -547,6 +609,7 @@ static void account_set(struct ph_host *h, const char *msg, size_t len,
 		drop_url(h);
 		h->pressed = 0;
 	}
+	h->heard = 1;
 	h->state = (enum ph_account)state;
 	if (e)
 		h->enrolled = !strcmp(enrolled, "1");
@@ -563,7 +626,8 @@ static void account_set(struct ph_host *h, const char *msg, size_t len,
 	 * prepared */
 	if (state == PH_SIGNED_OUT || state == PH_REMOVING) {
 		if (t->owner == PH_SELF || t->starting) {
-			ph_tunnel_reason(h, "signed-out", NULL);
+			ph_tunnel_reason(h, h->old_tunnel ? NULL : "signed-out",
+					 NULL);
 			r->action = PH_STOP;
 		} else {
 			drop_start(h);
@@ -740,13 +804,38 @@ void ph_summary(const char *msg, size_t len, char *out, size_t cap)
 		snprintf(out + n, cap - n, " (a profile, %zu bytes)", blen);
 }
 
+/* On a host with seats: is the message the user's who is there now?  One
+ * the provider sent before it heard of a change is the last user's */
+static int of_seat(const struct ph_host *h, const char *msg, size_t len)
+{
+	char seat[12], now[12]; /* 10 digits, and a byte to see an 11th */
+
+	get(msg, len, "seat", seat, sizeof(seat));
+	snprintf(now, sizeof(now), "%lu", (unsigned long)h->seat);
+	return !strcmp(seat, now);
+}
+
+static void add_seat(const struct ph_host *h, struct ph_out *ev)
+{
+	char seat[12];
+
+	snprintf(seat, sizeof(seat), "%lu", (unsigned long)h->seat);
+	out_kv(ev, "seat", seat);
+}
+
 void ph_request(struct ph_host *h, const char *msg, size_t len,
 		const struct ph_tunnel *t, const char *profile_error,
 		uint64_t now, struct ph_reply *r)
 {
+	static const char *const ops[] = { "tunnel-up",	      "tunnel-down",
+					   "account-set",     "log",
+					   "disk-encryption", NULL };
 	char op[32], id[34];
 	reply_init(r);
-	h->heard = 1;
+	/* with seats only an account-set is an answer for the new user: before
+	 * it there is no account to show */
+	if (!h->seats)
+		h->heard = 1;
 	/* a key's value would end there for phost, not for another reader; an
 	 * id's too, so the reply has none */
 	const char *body;
@@ -765,21 +854,32 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 	if (id[0])
 		msg_kv(&r->text, "id", id);
 	get(msg, len, "op", op, sizeof(op));
+	if (find(op, ops) < 0) {
+		refused(r, "ENOTSUP", "unknown op");
+		return;
+	}
+	/* a fact of the device's, not of its user's: no seat needed */
+	if (!strcmp(op, "disk-encryption")) {
+		read_disk(h, id, now, r);
+		return;
+	}
+	/* a line for the log may be the provider's own, with nobody there */
+	if (h->seats &&
+	    (!of_seat(h, msg, len) || (!h->user_id[0] && strcmp(op, "log")))) {
+		refused(r, "ESTALE", "seat: not who is there now");
+		return;
+	}
 	if (!strcmp(op, "tunnel-up"))
 		tunnel_up(h, msg, len, t, profile_error, r);
 	else if (!strcmp(op, "tunnel-down"))
 		tunnel_down(h, msg, len, t, r);
 	else if (!strcmp(op, "account-set"))
 		account_set(h, msg, len, t, now, r);
-	else if (!strcmp(op, "log"))
-		log_line(h, msg, len, now, r);
-	else if (!strcmp(op, "disk-encryption"))
-		read_disk(h, id, now, r);
 	else
-		refused(r, "ENOTSUP", "unknown op");
+		log_line(h, msg, len, now, r);
 }
 
-/* a press, as the provider hears it */
+/* It names its seat: a late one must not unenroll the next user */
 static void event_user(const struct ph_host *h, const char *action,
 		       struct ph_out *ev)
 {
@@ -790,10 +890,12 @@ static void event_user(const struct ph_host *h, const char *action,
 		snprintf(press, sizeof(press), "%lu", (unsigned long)h->press);
 		out_kv(ev, "press", press);
 	}
+	if (h->seats)
+		add_seat(h, ev);
 }
 
-void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
-	      uint64_t now, struct ph_reply *r)
+void ph_press(struct ph_host *h, const char *user_id, const char *action,
+	      const struct ph_tunnel *t, uint64_t now, struct ph_reply *r)
 {
 	static const char *const actions[] = {
 		"sign-in",	 "cancel",     "connect", "sign-out",
@@ -802,6 +904,10 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	reply_init(r);
 	if (find(action, actions) < 0) {
 		refused(r, "EINVAL", "unknown command");
+		return;
+	}
+	if (h->seats && !is_there(h, user_id)) {
+		refused(r, "ESTALE", "not who is there now");
 		return;
 	}
 	/* the provider would not hear of it, and then say the account as it
@@ -878,8 +984,10 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 void ph_tunnel_failed(struct ph_host *h, const struct ph_tunnel *t,
 		      const char *why, struct ph_out *ev)
 {
-	ph_tunnel_reason(h, "error", why);
 	ph_event_tunnel(t, ev);
+	if (h->old_tunnel)
+		return;
+	ph_tunnel_reason(h, "error", why);
 	if (h->reason_text[0])
 		out_kv(ev, "error", h->reason_text);
 }
@@ -920,6 +1028,14 @@ void ph_event_shutdown(struct ph_out *ev)
 	out_kv(ev, "ev", "shutdown");
 }
 
+void ph_event_seat(const struct ph_host *h, struct ph_out *ev)
+{
+	out_kv(ev, "ev", "seat");
+	add_seat(h, ev);
+	if (h->user_id[0])
+		out_kv(ev, "user-id", h->user_id);
+}
+
 static void ph_tunnel_reason(struct ph_host *h, const char *reason,
 			     const char *message)
 {
@@ -932,8 +1048,11 @@ static void ph_tunnel_reason(struct ph_host *h, const char *reason,
 			 sizeof(h->reason_text));
 }
 
-void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out)
+void ph_status(struct ph_host *h, const char *user_id, uint64_t now,
+	       struct ph_out *out)
 {
+	if (h->seats && !is_there(h, user_id))
+		return;
 	out_kv(out, "managed", "1");
 	if (h->gone) {
 		out_kv(out, "account", "no-provider");

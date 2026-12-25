@@ -22,16 +22,17 @@ A GUI runs in one of two **modes**, set by its flavour:
 
 ## 1. Status fields
 
-Sent only when a provider is set up. A device runs one provider, for one
-user: that user gets `managed=1` and the fields below; any other user
-gets `managed=other` and none of them. In managed mode the session's
-`state` (STATUS.md: connected, connecting, disconnecting, disconnected)
-is the managed tunnel's.
+Sent only when a provider is set up. It serves one user at a time
+(PROVIDER.md, Seats): that user gets `managed=1` and the fields below;
+any other user gets `managed=other` and none of them, and their commands
+are refused (`ESTALE`): the GUI of a user switched away from still runs.
+In managed mode the session's `state` (STATUS.md: connected, connecting,
+disconnecting, disconnected) is the managed tunnel's.
 
 | field | value |
 |---|---|
-| `managed` | `1`: the provider runs for this user; `other`: for another |
-| `account` | `no-provider` (no provider is connected), `starting` (the provider has sent nothing since it started), `signed-out`, `signing-in`, `signed-in`, `removing` |
+| `managed` | `1`: the provider serves this user; `other`: another |
+| `account` | `no-provider` (no provider is connected), `starting` (it has said nothing of this user's account yet), `signed-out`, `signing-in`, `signed-in`, `removing` |
 | `account-enrolled` | `1` while the device is enrolled, else absent |
 | `account-user`, `account-org` | text, 64, one line |
 | `account-error` | a code (section 4), with `signed-out` only |

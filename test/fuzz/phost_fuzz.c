@@ -48,7 +48,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			       (mode >> 4) & 1 };
 	struct ph_reply r;
 	if (mode & 0x20) {
-		ph_press(&h, presses[(mode >> 5) & 7], &t, 1000 + mode, &r);
+		ph_press(&h, NULL, presses[(mode >> 5) & 7], &t, 1000 + mode,
+			 &r);
 		/* a stop holds; a press's event is a whole event */
 		if (r.action == PH_STOP && !h.held)
 			abort();
@@ -79,7 +80,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		abort();
 
 	OUT(s, PH_STATUS_MAX);
-	ph_status(&h, 1000 + mode, &s);
+	ph_status(&h, NULL, 1000 + mode, &s);
 	/* one line a value: a value never breaks the status's lines */
 	if (s.failed || strchr(s.p, '\r') || strstr(s.p, "\n\n"))
 		abort();
