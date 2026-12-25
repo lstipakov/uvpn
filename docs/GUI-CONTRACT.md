@@ -31,7 +31,7 @@ is the managed tunnel's.
 | field | value |
 |---|---|
 | `managed` | `1`: the provider runs for this user; `other`: for another |
-| `account` | `starting` (the provider has sent nothing since it started), `signed-out`, `signing-in`, `signed-in`, `removing` |
+| `account` | `no-provider` (no provider is connected), `starting` (the provider has sent nothing since it started), `signed-out`, `signing-in`, `signed-in`, `removing` |
 | `account-enrolled` | `1` while the device is enrolled, else absent |
 | `account-user`, `account-org` | text, 64, one line |
 | `account-error` | a code (section 4), with `signed-out` only |
@@ -56,9 +56,10 @@ the provider hangs.
 
 Disconnect, Sign out and Remove this device set the hold (PROVIDER.md);
 Connect and Sign in clear it. Connect is refused (`EBUSY`) while any
-tunnel is up. While the account is `starting`, every press but the
-three stops is refused (`EAGAIN`). Remove this device asks first
-(`remove_confirm`, `remove_confirm_ok`).
+tunnel is up. While the account is `starting`, every press but the three
+stops is refused (`EAGAIN`); while it is `no-provider`, every press but
+Disconnect. Remove this device asks first (`remove_confirm`,
+`remove_confirm_ok`).
 
 ## 3. Screens (managed mode)
 
@@ -73,6 +74,7 @@ A function of the status alone, the same on every platform; the vectors
 | `state=disconnecting` | `disconnecting` | `disconnecting` | | |
 | `state=connected` | `connected` | | | Disconnect |
 | `state=connecting` | `connecting` | `connecting` | | Disconnect |
+| `account=no-provider` | `no-provider` | `no_provider` | | |
 | `account=starting` | `starting` | `starting` | | |
 | `account=removing` | `removing` | `removing` | | |
 | `account=signing-in` | `signing-in` | `signing_in` | `account-text` | Cancel |
@@ -161,7 +163,8 @@ Texts and their defaults:
   `disconnect` "Disconnect", `cancel` "Cancel", `signing_in` "Signing
   in…", `connecting` "Connecting…", `disconnecting` "Disconnecting…",
   `in_use` "In use by another user", `not_set_up` "This app is not set
-  up on this computer. Ask your administrator.", `starting` "Starting…".
+  up on this computer. Ask your administrator.", `starting` "Starting…",
+  `no_provider` "A part of this app is not running.".
 - `error.generic` "Something went wrong.", `error.network` "Cannot reach
   the server. Check your connection.", `error.denied` "The sign-in was
   refused.", `error.revoked` "This device was removed. Sign in again.",

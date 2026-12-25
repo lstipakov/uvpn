@@ -930,6 +930,49 @@ static struct ph_reply pressed(struct ph_host *h, const char *action)
 	return r;
 }
 
+/* no provider connected: what it must do is refused, not lost */
+static void test_gone(void)
+{
+	static const char *const its[] = { "sign-in", "cancel", "connect",
+					   "sign-out", "remove-device" };
+	struct ph_host h;
+
+	ph_init(&h);
+	req(&h, "op=account-set\nstate=signed-in\nuser=ann\n", &DOWN, 1000);
+	req(&h, "op=tunnel-down\nreason=starting\n", &DOWN, 1000);
+	ph_gone(&h);
+	CHECK(!strcmp(status(&h, 1000), "managed=1\naccount=no-provider\n"));
+	/* the start it prepared is none */
+	CHECK(!h.reason[0]);
+	for (size_t i = 0; i < sizeof(its) / sizeof(*its); i++) {
+		const struct ph_host was = h;
+		CHECK(!strcmp(press(&h, its[i], &UP, 1000), "EAGAIN"));
+		CHECK(g_r.action == PH_NONE && !g_event[0]);
+		CHECK(!memcmp(&was, &h, sizeof(h)));
+	}
+	/* the disconnect is the host's own, and tells nobody */
+	CHECK(!strcmp(press(&h, "disconnect", &UP, 1000), "") && h.held);
+	CHECK(g_r.action == PH_STOP && !g_event[0]);
+
+	/* back: it starts from anew, and the hold stays */
+	ph_restarted(&h);
+	CHECK(!strcmp(status(&h, 1000), "managed=1\naccount=starting\n"));
+	CHECK(!strcmp(req(&h, TUNNEL, &DOWN, 1000), "EPERM"));
+
+	/* a sign-in that times out meanwhile is told to nobody */
+	req(&h, "op=account-set\nstate=signed-out\n", &DOWN, 1000);
+	press(&h, "sign-in", &DOWN, 1000);
+	ph_gone(&h);
+	OUT(ev, PH_MSG_MAX);
+	OUT(reply, PH_MSG_MAX);
+	ph_tick(&h, 1001 + PH_BUSY_MS, &ev, &reply);
+	CHECK(!ev.len && h.state == PH_SIGNED_OUT);
+	ph_restarted(&h);
+	reset(&ev);
+	ph_tick(&h, 1002 + PH_BUSY_MS, &ev, &reply);
+	CHECK(!ev.len);
+}
+
 /* a reply holds its messages: copied or returned, it says the same */
 static void test_copy(void)
 {
@@ -1075,6 +1118,7 @@ int main(void)
 	test_log();
 	test_reason_and_id();
 	test_disk();
+	test_gone();
 	test_sizes();
 	test_zero();
 	test_copy();

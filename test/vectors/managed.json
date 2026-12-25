@@ -775,6 +775,51 @@
      }
     }
    ]
+  },
+  {
+   "name": "no provider is connected",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "no-provider",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "no-provider",
+      "line": "no_provider",
+      "buttons": []
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "connected",
+      "account": "no-provider",
+      "tunnel-owner": "self"
+     },
+     "expect": {
+      "screen": "connected",
+      "buttons": [
+       "disconnect"
+      ]
+     }
+    },
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "starting",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "starting",
+      "line": "starting",
+      "buttons": []
+     }
+    }
+   ]
   }
  ]
 }

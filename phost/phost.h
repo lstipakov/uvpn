@@ -90,6 +90,7 @@ struct ph_host {
 	/* The platform's, after ph_init: what it reads (PH_READS_*).  Any
 	 * other read is answered ENOTSUP */
 	unsigned reads;
+	int gone; /* no provider is connected (ph_gone) */
 	uint64_t read_since; /* a read under way: since when; 0 if none */
 	uint32_t read_gen; /* its number, as the platform was given it */
 	char read_id[33];
@@ -97,9 +98,15 @@ struct ph_host {
 
 /* Once a host: a read under way for a host made anew is not told apart */
 void ph_init(struct ph_host *h);
-/* The provider (re)started.  The user's hold stays; a start it prepared
- * (reason=starting) does not */
+/* The provider (re)started, or connected again.  The user's hold stays; a
+ * start it prepared (reason=starting) does not */
 void ph_restarted(struct ph_host *h);
+
+/* No provider is connected, until ph_restarted: for a provider that the
+ * platform does not start itself.  Its tunnel goes on.  Presses but disconnect
+ * are refused, and no event is written; an event the platform still has to send
+ * is dropped, as the provider starts from anew */
+void ph_gone(struct ph_host *h);
 
 /* The tunnel, as the platform sees it */
 enum ph_state { PH_DOWN, PH_CONNECTING, PH_UP };
@@ -161,7 +168,8 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 		uint64_t now, struct ph_reply *r);
 
 /* The user pressed @action in the GUI (GUI-CONTRACT.md section 2):
- * sign-in, cancel, connect, sign-out, remove-device, disconnect.  The
+ * sign-in, cancel, connect, sign-out, remove-device, disconnect; with no
+ * provider connected all but the last are refused.  The
  * GUI's reply in r->text, the provider's event in r->event, and PH_STOP
  * for disconnect, sign-out and remove-device, which hold the provider back
  * until the user's connect or sign-in.  For disconnect @t is the tunnel
@@ -215,8 +223,8 @@ void ph_event_tunnel(const struct ph_tunnel *t, struct ph_out *ev);
 void ph_event_shutdown(struct ph_out *ev);
 
 /* The GUI's fields for the provider's user, appended as "key=value" lines:
- * managed=1, the account (starting until the provider is heard from) and
- * the tunnel's last reason.  Not tunnel-owner, which the platform knows.
+ * managed=1, the account (no-provider with none connected, starting until it
+ * is heard from) and the tunnel's last reason.  Not tunnel-owner, which the platform knows.
  * phost's lines need PH_STATUS_MAX; the platform's own, before or after,
  * need room on top.  On failed, none of it is to be sent */
 void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out);

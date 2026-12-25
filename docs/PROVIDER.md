@@ -9,9 +9,10 @@ turns its state into a uvpn profile. It never talks to uvpn, only to its
 runs uvpn with it and applies the network settings. The GUI shows the
 account and the managed tunnel as `docs/GUI-CONTRACT.md` says.
 
-How a client runs its provider is its own (the last section): a separate
-program on Windows, compiled into each vendor's branded build on
-Android. The messages and the rules below are the same everywhere.
+How a client runs its provider, and what carries the messages, is its own
+(the last section): a separate program on Windows, compiled into each
+vendor's branded build on Android. The messages and the rules below are
+the same everywhere.
 
 ## Messages
 
@@ -133,7 +134,8 @@ user: they are not attestation.
 Until the provider sends anything after it started, the GUI shows the
 account as `starting`: Sign in, Cancel and Connect are refused
 (`EAGAIN`), while Disconnect, Sign out and Remove this device are
-carried out.
+carried out. While no provider is connected (`no-provider`) only
+Disconnect is: the others are the provider's to do.
 
 ## Events: host to provider
 
@@ -141,7 +143,7 @@ carried out.
 |---|---|---|
 | `tunnel` | `state=down/connecting/up`, `owner=self` (the provider's managed tunnel), `other` (any other, the user's own by hand included) or `none`, [`error`] | the tunnel changed, or the provider (re)started; `error` for a start that failed or a tunnel that ended by itself (the GUI shows it) |
 | `user` | `action=sign-in/cancel/connect/disconnect/sign-out/remove-device` | the user pressed it in the GUI |
-| `shutdown` | | exit within 5 seconds |
+| `shutdown` | | the host stops: a provider it started exits within 5 seconds; one that connected to it closes the connection, and connects again when the host is back |
 
 The host carries out `disconnect` itself, and stops the managed tunnel
 the same way first on `sign-out` and `remove-device`, then tells the

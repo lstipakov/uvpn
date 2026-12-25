@@ -252,10 +252,17 @@ void ph_init(struct ph_host *h)
 void ph_restarted(struct ph_host *h)
 {
 	h->heard = 0;
+	h->gone = 0;
 	/* a read under way is the old provider's: its answer is dropped */
 	h->read_since = 0;
 	/* so is a start it prepared */
 	drop_start(h);
+}
+
+void ph_gone(struct ph_host *h)
+{
+	ph_restarted(h);
+	h->gone = 1;
 }
 
 /* signing-in and removing wait for the provider, for PH_BUSY_MS at most */
@@ -606,6 +613,12 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 		refused(r, "EINVAL", "unknown command");
 		return;
 	}
+	/* the provider would not hear of it, and then say the account as it
+	 * was: only the disconnect is the host's alone */
+	if (h->gone && strcmp(action, "disconnect")) {
+		refused(r, "EAGAIN", "no provider is connected");
+		return;
+	}
 	int stop = !strcmp(action, "sign-out") ||
 		   !strcmp(action, "remove-device") ||
 		   !strcmp(action, "disconnect");
@@ -634,7 +647,7 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 		/* the user's disconnect of another tunnel holds the provider
 		 * back too (it must not start one at once); the provider is
 		 * not told, as nothing of its own stopped */
-		if (!had && !strcmp(action, "disconnect")) {
+		if (!strcmp(action, "disconnect") && (!had || h->gone)) {
 			ok(r);
 			return;
 		}
@@ -680,8 +693,10 @@ void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev,
 	expire(h, now);
 	if (h->cancel_due) {
 		h->cancel_due = 0;
-		out_kv(ev, "ev", "user");
-		out_kv(ev, "action", "cancel");
+		if (!h->gone) {
+			out_kv(ev, "ev", "user");
+			out_kv(ev, "action", "cancel");
+		}
 	}
 	/* a platform that never answers holds no read for ever.  A @reply
 	 * under PH_MSG_MAX loses the answer, as holding the read would hold
@@ -720,6 +735,10 @@ static void ph_tunnel_reason(struct ph_host *h, const char *reason,
 void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out)
 {
 	out_kv(out, "managed", "1");
+	if (h->gone) {
+		out_kv(out, "account", "no-provider");
+		return;
+	}
 	if (!h->heard) {
 		out_kv(out, "account", "starting");
 		return;
