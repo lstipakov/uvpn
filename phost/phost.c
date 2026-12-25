@@ -568,6 +568,7 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	} else {
 		if (!strcmp(action, "sign-in")) {
 			h->state = PH_SIGNING_IN;
+			h->cancel_due = 0; /* the last one's */
 			h->error[0] = h->text[0] = '\0';
 			h->busy_since = now;
 		}

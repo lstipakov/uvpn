@@ -434,6 +434,22 @@ static void test_presses(void)
 	      !has(status(&h, t), "tunnel-reason"));
 }
 
+/* a sign-in that timed out is not told to stop once there is another */
+static void test_late_cancel(void)
+{
+	struct ph_host h;
+
+	ph_init(&h);
+	req(&h, "op=account-set\nstate=signed-out\n", &DOWN, 1000);
+	press(&h, "sign-in", &DOWN, 1000);
+	CHECK(has(status(&h, 1001 + PH_BUSY_MS), "account-error=timeout"));
+	press(&h, "sign-in", &DOWN, 1002 + PH_BUSY_MS);
+	OUT(ev, PH_MSG_MAX);
+	OUT(reply, PH_MSG_MAX);
+	ph_tick(&h, 1003 + PH_BUSY_MS, &ev, &reply);
+	CHECK(!ev.len && has(status(&h, 1003 + PH_BUSY_MS), "signing-in"));
+}
+
 /* op=log: one line for the platform's log, a few at a time; any message
  * as one line, a profile only by its size */
 static void test_log(void)
@@ -762,6 +778,7 @@ int main(void)
 	test_hold();
 	test_account();
 	test_presses();
+	test_late_cancel();
 	test_edges();
 	test_log();
 	test_reason_and_id();
