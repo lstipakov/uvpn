@@ -7,6 +7,7 @@
 #include "phost.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -243,6 +244,13 @@ static void drop_start(struct ph_host *h)
 		ph_tunnel_reason(h, NULL, NULL);
 }
 
+/* the sign-in is over: its page goes, and no other may come */
+static void drop_url(struct ph_host *h)
+{
+	h->url[0] = '\0';
+	h->url_due = 0;
+}
+
 void ph_init(struct ph_host *h)
 {
 	memset(h, 0, sizeof(*h));
@@ -255,8 +263,10 @@ void ph_restarted(struct ph_host *h)
 	h->gone = 0;
 	/* a read under way is the old provider's: its answer is dropped */
 	h->read_since = 0;
-	/* so is a start it prepared */
+	/* so is a start it prepared, and the page of a sign-in it began */
 	drop_start(h);
+	drop_url(h);
+	h->pressed = 0; /* it was not told of it */
 }
 
 void ph_gone(struct ph_host *h)
@@ -281,7 +291,9 @@ static void expire(struct ph_host *h, uint64_t now)
 		copy(h->error, sizeof(h->error), "timeout");
 		h->text[0] = '\0';
 		h->busy_since = 0;
+		h->pressed = 0;
 		drop_start(h);
+		drop_url(h);
 	}
 }
 
@@ -369,11 +381,111 @@ static void tunnel_down(struct ph_host *h, const char *msg, size_t len,
 	ok(r);
 }
 
+/* @prefix, in any case, at the start of @s: its length, or 0 */
+static size_t begins(const char *s, const char *prefix)
+{
+	size_t i;
+	for (i = 0; prefix[i]; i++)
+		if ((s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) !=
+		    prefix[i])
+			return 0;
+	return i;
+}
+
+#define LOWER "abcdefghijklmnopqrstuvwxyz"
+#define UPPER "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+#define DIGIT "0123456789"
+
+/* four decimal numbers, as an address is written */
+static int ipv4(const char *s, size_t n)
+{
+	int dots = 0;
+	for (size_t i = 0;; dots++) {
+		unsigned v = 0;
+		size_t d = 0;
+		for (; i < n && d < 3 && s[i] >= '0' && s[i] <= '9'; i++, d++)
+			v = v * 10 + (unsigned)(s[i] - '0');
+		if (!d || v > 255 || (d > 1 && s[i - d] == '0'))
+			return 0;
+		if (i == n)
+			return dots == 3;
+		if (s[i++] != '.')
+			return 0;
+	}
+}
+
+/* A name, or an IPv4 address, as a browser itself would write it: it makes
+ * capitals small (paypaI.com is paypai.com), and takes a name whose last label
+ * is a number for an address (2130706433 is 127.0.0.1) */
+static int valid_host(const char *s, size_t n)
+{
+	size_t label = 0;
+
+	if (!n || n > 253)
+		return 0;
+	for (size_t i = 0; i <= n; i++) {
+		if (i < n && s[i] != '.')
+			continue;
+		/* empty, or punycode of nothing */
+		if (i == label || (i - label == 4 && begins(s + label, "xn--")))
+			return 0;
+		if (i < n)
+			label = i + 1;
+	}
+	/* a number, 0x7f too */
+	size_t digits = strspn(s + label, DIGIT);
+	if (label + digits >= n)
+		return ipv4(s, n);
+	return strncmp(s + label, "0x", 2) ||
+	       label + 2 + strspn(s + label + 2, DIGIT "abcdef") < n;
+}
+
+/* A page the GUI may open: https, or http of a listener on this device by its
+ * address (a name may lead elsewhere).  The GUI shows the host and port, and
+ * they must be where the browser goes, written its way: a plain host, no
+ * user@, a port only if it is not the scheme's own, and only the characters of
+ * RFC 3986.  Of IPv6 only this device's: one address has many spellings */
+static int valid_url(const char *s)
+{
+	static const char here4[] = "127.0.0.1", here6[] = "[::1]";
+	size_t n, i = begins(s, "https://");
+	int http = !i;
+
+	if (strlen(s) > PH_URL)
+		return 0;
+	if (http && !(i = begins(s, "http://")))
+		return 0;
+	s += i;
+	if (!strncmp(s, here6, sizeof(here6) - 1)) {
+		n = sizeof(here6) - 1;
+	} else {
+		n = strspn(s, LOWER DIGIT "-._");
+		if (!valid_host(s, n))
+			return 0;
+		if (http && (n != sizeof(here4) - 1 || memcmp(s, here4, n)))
+			return 0;
+	}
+	s += n;
+	if (*s == ':') {
+		n = strspn(s + 1, DIGIT);
+		if (!n || n > 5 || s[1] == '0')
+			return 0;
+		long port = strtol(s + 1, NULL, 10);
+		if (port > 65535 || port == (http ? 80 : 443))
+			return 0;
+		s += n + 1;
+	}
+	if (*s && !strchr("/?#", *s))
+		return 0;
+	return !s[strspn(s, LOWER UPPER DIGIT "-._~:/?#[]@!$&'()*+,;=%")];
+}
+
 static void account_set(struct ph_host *h, const char *msg, size_t len,
 			const struct ph_tunnel *t, uint64_t now,
 			struct ph_reply *r)
 {
-	char name[16], enrolled[4], error[40];
+	char name[16], enrolled[4], error[40], url[PH_URL + 2];
+	char press[12], last[12]; /* 10 digits, and a byte to see an 11th */
 	get(msg, len, "state", name, sizeof(name));
 	int state = find(name, account_names);
 	if (state < 0) {
@@ -391,14 +503,57 @@ static void account_set(struct ph_host *h, const char *msg, size_t len,
 		refused(r, "EINVAL", "error: a code, with signed-out only");
 		return;
 	}
+	/* it names the Sign in it follows, where that is told: a late word on
+	 * one the user gave up does not end, or answer, the next */
+	int named = h->opens_url &&
+		    get(msg, len, "press", press, sizeof(press));
+	snprintf(last, sizeof(last), "%lu", (unsigned long)h->press);
+	if (named && strcmp(press, last)) {
+		refused(r, "ESTALE", "press: Sign in was pressed since");
+		return;
+	}
+	/* nor does one that does not say which it follows */
+	if (h->pressed && h->state == PH_SIGNING_IN && !named) {
+		refused(r, "EINVAL", "press: which Sign in it follows");
+		return;
+	}
+	if (get(msg, len, "url", url, sizeof(url))) {
+		if (!h->opens_url) {
+			refused(r, "ENOTSUP", "url: open the page yourself");
+			return;
+		}
+		if (state != PH_SIGNING_IN || !valid_url(url)) {
+			refused(r, "EINVAL",
+				"url: https://, or http:// on 127.0.0.1, while signing in");
+			return;
+		}
+		if (!named) {
+			refused(r, "EINVAL", "url: with the press it follows");
+			return;
+		}
+		/* the GUI asks the user about each: no more than they pressed
+		 * for, and while they wait.  The same one again is no news */
+		if (strcmp(url, h->url)) {
+			if (!h->url_due || (now > h->pressed &&
+					    now - h->pressed > PH_BUSY_MS)) {
+				refused(r, "EPERM", "url: one a Sign in");
+				return;
+			}
+			copy(h->url, sizeof(h->url), url);
+			h->url_due = 0;
+		}
+	}
+	if (state != PH_SIGNING_IN) {
+		drop_url(h);
+		h->pressed = 0;
+	}
 	h->state = (enum ph_account)state;
 	if (e)
 		h->enrolled = !strcmp(enrolled, "1");
 	copy(h->error, sizeof(h->error), error);
 	text_of(msg, len, "user", h->user, sizeof(h->user));
 	text_of(msg, len, "organisation", h->org, sizeof(h->org));
-	/* a message: why it is signed out, or while signing in what to do
-	 * (the provider opens the sign-in page itself) */
+	/* a message: why it is signed out, or while signing in what to do */
 	h->text[0] = '\0';
 	if (state == PH_SIGNED_OUT || state == PH_SIGNING_IN)
 		text_of(msg, len, "message", h->text, sizeof(h->text));
@@ -555,7 +710,30 @@ void ph_summary(const char *msg, size_t len, char *out, size_t cap)
 	head = blen ? (size_t)(body - msg) : len;
 	if (!cap)
 		return;
-	size_t n = ph_clean(msg, head, out, cap);
+	size_t n = 0;
+	out[0] = '\0';
+	for (size_t pos = 0, line; pos < head; pos += line) {
+		const char *p = msg + pos, *nl = memchr(p, '\n', head - pos);
+		line = nl ? (size_t)(nl - p) + 1 : head - pos;
+		char *shown = out + n;
+		n += ph_clean(p, line, shown, cap - n);
+		/* account-set's, and the GUI's status.  Looked for in what is
+		 * shown, anywhere: a malformed line may come to have it */
+		const char *url = strstr(shown, "url=");
+		if (url) {
+			size_t key = 0, v = line;
+			for (size_t i = 4; i <= line && !key; i++)
+				if (!memcmp(p + i - 4, "url=", 4))
+					key = i;
+			while (v > key &&
+			       (p[v - 1] == '\n' || p[v - 1] == '\r'))
+				v--;
+			char size[32];
+			snprintf(size, sizeof(size), "(%zu bytes) ", v - key);
+			n = (size_t)(url - out) + 4;
+			n += ph_clean(size, strlen(size), out + n, cap - n);
+		}
+	}
 	while (n && out[n - 1] == ' ')
 		out[--n] = '\0';
 	if (blen)
@@ -601,6 +779,19 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 		refused(r, "ENOTSUP", "unknown op");
 }
 
+/* a press, as the provider hears it */
+static void event_user(const struct ph_host *h, const char *action,
+		       struct ph_out *ev)
+{
+	out_kv(ev, "ev", "user");
+	out_kv(ev, "action", action);
+	if (h->opens_url && !strcmp(action, "sign-in")) {
+		char press[12];
+		snprintf(press, sizeof(press), "%lu", (unsigned long)h->press);
+		out_kv(ev, "press", press);
+	}
+}
+
 void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 	      uint64_t now, struct ph_reply *r)
 {
@@ -637,6 +828,10 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 			h->error[0] = h->text[0] = '\0';
 			h->busy_since = 0;
 		}
+		if (strcmp(action, "disconnect")) {
+			drop_url(h);
+			h->pressed = 0;
+		}
 		if (had)
 			ph_tunnel_reason(h,
 					 strcmp(action, "disconnect") ?
@@ -659,17 +854,24 @@ void ph_press(struct ph_host *h, const char *action, const struct ph_tunnel *t,
 		return;
 	} else if (!strcmp(action, "cancel")) {
 		/* passed on: the provider stops signing in */
+		drop_url(h);
 	} else {
 		if (!strcmp(action, "sign-in")) {
 			h->state = PH_SIGNING_IN;
+			h->error[0] = h->text[0] = h->url[0] = '\0';
+			h->url_due = 1;
+			h->pressed = h->opens_url ? now : 0;
+			h->press++;
 			h->cancel_due = 0; /* the last one's */
-			h->error[0] = h->text[0] = '\0';
 			h->busy_since = now;
 		}
 		h->held = 0;
 	}
-	msg_kv(&r->event, "ev", "user");
-	msg_kv(&r->event, "action", action);
+	struct ph_out ev;
+	ph_out_init(&ev, r->event.p, sizeof(r->event.p));
+	event_user(h, action, &ev);
+	r->event.len = ev.len;
+	r->event.failed = ev.failed;
 	ok(r);
 }
 
@@ -693,10 +895,8 @@ void ph_tick(struct ph_host *h, uint64_t now, struct ph_out *ev,
 	expire(h, now);
 	if (h->cancel_due) {
 		h->cancel_due = 0;
-		if (!h->gone) {
-			out_kv(ev, "ev", "user");
-			out_kv(ev, "action", "cancel");
-		}
+		if (!h->gone)
+			event_user(h, "cancel", ev);
 	}
 	/* a platform that never answers holds no read for ever.  A @reply
 	 * under PH_MSG_MAX loses the answer, as holding the read would hold
@@ -757,6 +957,8 @@ void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out)
 		out_kv(out, "account-error", h->error);
 	if (texted && h->text[0])
 		out_kv(out, "account-text", h->text);
+	if (h->state == PH_SIGNING_IN && h->url[0])
+		out_kv(out, "account-url", h->url);
 	if (h->reason[0]) {
 		out_kv(out, "tunnel-reason", h->reason);
 		if (h->reason_text[0])

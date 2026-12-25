@@ -36,6 +36,7 @@ is the managed tunnel's.
 | `account-user`, `account-org` | text, 64, one line |
 | `account-error` | a code (section 4), with `signed-out` only |
 | `account-text` | the provider's message, 512; sent only while `signed-out` or `signing-in` |
+| `account-url` | the sign-in page, 2048, sent only while `signing-in`, and only by a host whose provider cannot open it itself (section 3) |
 | `tunnel-owner` | `self` (a tunnel of this user's: the managed one or one connected by hand), `other` (another user's), `none` |
 | `tunnel-reason` | why the managed tunnel last went down, absent while it is up: `user`, `signed-out`, `error`, or a provider's code (section 4) |
 | `tunnel-text` | with `tunnel-reason`: the provider's message or the failure, 512 |
@@ -92,6 +93,25 @@ where `account-text` always shows; on `signed-out` only under an
 error(...) line. Cleaned as STATUS.md says.
 
 A line from `error.*` or `reason.*` is drawn as a warning.
+
+**The sign-in page:** when `account-url` appears, the GUI shows its host
+and port, as they are written (`xn--` too), asks, and opens it. Once: a
+status that repeats it asks nothing. It is forgotten when the account is
+no longer `signing-in`, or the user presses Sign in again.
+
+- What is opened is the very address the user was asked about, and only
+  if the status still has it after they answered.
+- A user who says no has cancelled: the GUI sends `cancel`.
+- The GUI checks it again, as the browser runs as the user: `https://`,
+  or `http://` with the host `127.0.0.1` or `[::1]` (the scheme in any
+  case). Host and port are what comes before the first `/`, `?` or `#`
+  after it: `[::1]`, or small letters, digits, `-`, `.` and `_`, with a
+  port or none; so no `@` and no capital, which a browser would make
+  small (`paypaI` is `paypai`). A host that ends in a number is four
+  decimal ones (`2130706433` and `0x7f000001` are 127.0.0.1), and a port
+  has no zero in front and is not the scheme's own. No backslash
+  anywhere. Anything else it does not open.
+- It may hold a secret: it goes to no log.
 
 ## 4. Codes
 
@@ -198,8 +218,7 @@ Each check is the same rules, and runs `flavour.json`'s vectors.
 ## Deliberate minimums
 
 Choices that are the least that works now, each of which can be loosened
-later without a protocol change: the provider opens the sign-in page
-itself; the flavour is read at build time only.
+later without a protocol change: the flavour is read at build time only.
 
 ## 6. Test vectors
 
@@ -207,8 +226,9 @@ itself; the flavour is read at build time only.
   (fields as section 1 and STATUS.md; absent is empty; `null` for a host
   that cannot be reached, with `error`, the GUI's text) and the screen
   expected: `screen`, `line` (a text key, `error.CODE` or `reason.CODE`
-  resolved as section 3 says), `under` (the provider's text, cleaned)
-  and `buttons`.
+  resolved as section 3 says), `under` (the provider's text, cleaned),
+  `buttons`, `open` (the `account-url` it asks to open, once) and `host`
+  (what it shows of it).
 - **`flavour.json`**: a file (`json`) and either `ok` with the values a
   GUI takes, defaults included, or `refused` with the key at fault (only
   the keys listed are checked; `assets.logo` before `assets.icon`).

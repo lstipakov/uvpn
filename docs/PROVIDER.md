@@ -36,7 +36,7 @@ sides ignore keys and events they do not know; an unknown op is
 | `tunnel-up` | body: the profile | `EPERM` (the hold), `EBUSY` (a tunnel it does not own), `EINVAL` (no profile, or the profile check: the GUI shows why) |
 | `tunnel-down` | `reason=CODE`, [`message`] | `EINVAL` (not a code, `[a-z0-9-]{1,32}`, or `user` or `signed-out`; `starting` while signed out or removing), `EPERM` (`starting` during the hold), `EBUSY` (a tunnel it does not own) |
 | `log` | `text` | `EINVAL` (no text), `EAGAIN` (more than 30 lines in 10 s) |
-| `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`] | `EINVAL` |
+| `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`], with `signing-in` [`url`], [`press=N`] | `EINVAL`, `ENOTSUP` (a `url`, on a host whose provider opens its page itself), `EPERM` (a `url` the user did not press Sign in for), `ESTALE` (Sign in was pressed since) |
 | `disk-encryption` | | `ENOTSUP` (not on this platform), `EINVAL` (no `id`), `EBUSY` (a read under way), `ETIMEDOUT`, `EIO` |
 
 **`tunnel-up`** starts the managed tunnel with the profile, or replaces
@@ -96,6 +96,34 @@ into its own text: `network`, `denied`, `revoked`, `timeout` and others
 the flavour names. An `account-set` without `user` or `organisation`
 clears them; one without `enrolled` keeps the last value.
 
+**`url`**, with `state=signing-in`, is the sign-in page, for a provider
+that cannot open the user's browser itself: it does not run in the
+user's session. The GUI shows the page's host, asks, and opens it.
+
+- One for each time the user presses Sign in, and within two minutes of
+  it; another, or one that no press is waiting for, is `EPERM`. The same
+  one may be repeated, and an `account-set` without it keeps it. It goes
+  when the sign-in ends or is cancelled, or the provider restarts or
+  connects again: that ends the sign-in, and the provider says
+  `signed-out`.
+- `https://`, or `http://` for a page the provider serves on this device,
+  its host then `127.0.0.1` or `[::1]` to the letter (not `localhost`).
+- At most 2048 bytes, of the characters RFC 3986 allows, with no `user@`.
+  The host and port are written as a browser writes them, so that those
+  shown are where it goes: a name of at most 253, in small letters (an
+  international one as `xn--`), four decimal numbers, or `[::1]`, the one
+  IPv6 address taken; a port only if it is not the scheme's own.
+- With it comes `press=N`, the number `ev=user action=sign-in` had: which
+  press it is for. While that sign-in goes on every `account-set` has it,
+  what ends it too (on `cancel` as well), else it is `EINVAL`. Once the
+  user has pressed Sign in again it is `ESTALE`, and changes nothing. So
+  a late word on a sign-in given up does not reach the next. A provider
+  that started since the press does not know the number, and needs none.
+- It may hold a secret: the host logs only its size.
+
+A page or a redirect on 127.0.0.1 is the provider's to secure: any user
+of the device can reach the port.
+
 **`disk-encryption`** asks the host for a fact the provider cannot read
 as the user: each fixed volume's encryption. The host reads it only when
 its provider asks, and for no one else; it may answer from a read of
@@ -142,7 +170,7 @@ Disconnect is: the others are the provider's to do.
 | ev | keys | when |
 |---|---|---|
 | `tunnel` | `state=down/connecting/up`, `owner=self` (the provider's managed tunnel), `other` (any other, the user's own by hand included) or `none`, [`error`] | the tunnel changed, or the provider (re)started; `error` for a start that failed or a tunnel that ended by itself (the GUI shows it) |
-| `user` | `action=sign-in/cancel/connect/disconnect/sign-out/remove-device` | the user pressed it in the GUI |
+| `user` | `action=sign-in/cancel/connect/disconnect/sign-out/remove-device`; `sign-in` with `press=N` where the host takes a `url` | the user pressed it in the GUI |
 | `shutdown` | | the host stops: a provider it started exits within 5 seconds; one that connected to it closes the connection, and connects again when the host is back |
 
 The host carries out `disconnect` itself, and stops the managed tunnel
@@ -166,11 +194,13 @@ clock. A sign-in that timed out is also sent `ev=user action=cancel`.
 ## What a provider does
 
 - **Sign in, and connect.** On `ev=user action=sign-in` it opens the
-  sign-in page in the user's browser itself, with its own listener on
+  sign-in page in the user's browser itself (or has the GUI do it, with
+  `account-set`'s `url`), with its own listener on
   127.0.0.1 for the redirect (with a `state` nonce, used once), and may
   say `account-set state=signing-in message=...`. Then `signed-in` and
-  `tunnel-up`: signed in is connected. On `cancel` it stops waiting and
-  closes the listener.
+  `tunnel-up`: signed in is connected. On `cancel` it stops waiting,
+  closes the listener, and says `account-set state=signed-out` (with the
+  `press`, where it was given one).
 - **On Connect** (`ev=user action=connect`), after the user's
   Disconnect, it sends `tunnel-up` again.
 - **While signed in** it asks its controller what changed, as often as
@@ -209,6 +239,8 @@ the host do is bounded:
   it may always disconnect (`tunnel-down`, or signed out), which sets no
   hold. The user's Connect or Sign in clears it, or a new login session;
   a restart of the provider does not.
+- **The sign-in page:** one for each Sign in the user presses, and opened
+  only after they are asked.
 - **Facts:** the host reads for the provider only what this document
   names (`disk-encryption`), only when it asks, and gives them raw.
 - **Text** is one line, cut at 256 bytes on a UTF-8 character: tabs and

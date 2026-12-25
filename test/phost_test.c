@@ -747,6 +747,31 @@ static void test_log(void)
 		"op=account-set\nstate=signed-in\nuser=a very long name indeed\n";
 	ph_summary(as, strlen(as), line, 20);
 	CHECK(strlen(line) == 19);
+	/* a page's address may hold a secret: its size only, of the GUI's
+	 * status too */
+	const char *page = "op=x\nurl=https://a.example/\nstate=y\n";
+	ph_summary(page, strlen(page), line, sizeof(line));
+	CHECK(!strcmp(line, "op=x url=(18 bytes) state=y"));
+	page = "account=x\naccount-url=https://a.example/\r\n";
+	ph_summary(page, strlen(page), line, sizeof(line));
+	CHECK(!strcmp(line, "account=x account-url=(18 bytes)"));
+	/* in a line that is none, too */
+	page = "op=x\rurl=https://a.example/\nid=1\n";
+	ph_summary(page, strlen(page), line, sizeof(line));
+	CHECK(!strcmp(line, "op=x url=(18 bytes) id=1"));
+	page = "\x01url=https://a.example/";
+	ph_summary(page, strlen(page), line, sizeof(line));
+	CHECK(!strcmp(line, "url=(18 bytes)"));
+	/* a byte that is dropped does not hide the key: the line's size */
+	page = "ur\xffl=https://a.example/\n";
+	ph_summary(page, strlen(page), line, sizeof(line));
+	CHECK(!strcmp(line, "url=(23 bytes)"));
+	/* no room: cut, and no address */
+	page = "url=https://a.example/";
+	for (size_t cap = 1; cap < 20; cap++) {
+		ph_summary(page, strlen(page), line, cap);
+		CHECK(strlen(line) < cap && !strstr(line, "http"));
+	}
 }
 
 /* What sets the tunnel's reason, and the limit of an id */
@@ -973,6 +998,347 @@ static void test_gone(void)
 	CHECK(!ev.len);
 }
 
+/* the page of the last Sign in, as the provider sends it */
+static const char *set_url(struct ph_host *h, const char *url)
+{
+	char msg[PH_URL + 100];
+	snprintf(msg, sizeof(msg),
+		 "op=account-set\nstate=signing-in\npress=%u\nurl=%s\n",
+		 (unsigned)h->press, url);
+	return req(h, msg, &DOWN, 1000);
+}
+
+/* the provider's word on the end of the last Sign in; @named: with its press */
+static const char *ended(struct ph_host *h, const char *state, int named)
+{
+	char msg[100], press_line[24] = "";
+	if (named)
+		snprintf(press_line, sizeof(press_line), "press=%u\n",
+			 (unsigned)h->press);
+	snprintf(msg, sizeof(msg), "op=account-set\nstate=%s\n%s", state,
+		 press_line);
+	return req(h, msg, &DOWN, 1000);
+}
+
+/* a sign-in the user pressed for */
+static void sign_in(struct ph_host *h)
+{
+	h->heard = 1;
+	press(h, "sign-in", &DOWN, 1000);
+}
+
+/* the sign-in page, for the GUI to open */
+static void test_url(void)
+{
+	static const char *const good[] = {
+		"https://login.example.com/a?b=c&d=%40#e",
+		"HTTPS://example.com",
+		"https://example.com:8443/@user",
+		"https://example.com?a",
+		"https://[::1]:8443/",
+		"https://127.0.0.1:80/",
+		"http://127.0.0.1:443/",
+		"https://example.com:1/",
+		"https://xn--e1afmkfd.example/A%2fB",
+		"http://127.0.0.1:5000/",
+		"HTTP://127.0.0.1",
+		"http://[::1]:5000/a",
+		"https://192.0.2.1/",
+		"https://foo.1a/",
+		"https://foo.0xg/",
+		"https://1.2.3.4a/",
+		"https://3com.example_1.xn--p1ai:65535",
+		"https://example.com?a=b@c",
+	};
+	static const char *const bad[] = {
+		"",
+		"https://",
+		"https:///x",
+		"https://?x",
+		"https://:443/",
+		"http://example.com/",
+		"file:///c:/x",
+		"javascript:alert(1)",
+		"example.com",
+		"https:/example.com",
+		" https://example.com/",
+		"https://example.com/a b",
+		"https://example.com/\x01",
+		"https://example.com/\x7f",
+		"https://ex\xc3\xa4mple.com/",
+		"https://good.com@evil.com/",
+		"https://evil.com\\@good.com/",
+		"https://good.com:443@evil.com/",
+		"https://example.com/\\x",
+		"https://example.com/\"",
+		"https://example.com/<x>",
+		"https://example.com/{|}",
+		"https://example.com/^`",
+		"https://example.com:/",
+		"https://example.com:123456/",
+		"https://example.com:x/",
+		"https://ex%41mple.com/",
+		"https://[]/",
+		"https://[::1",
+		"https://[::1]x/",
+		/* not this device's, or a name that may not be */
+		"http://127.0.0.1.evil.com/",
+		"http://127.0.0.1@evil.com/",
+		"http://127.0.0.1:80@evil.com/",
+		"http://127.0.0.2/",
+		"http://127.1/",
+		"http://localhost/",
+		"http://[::2]/",
+		/* a host a browser rewrites, or none can read */
+		"https://paypaI.com/",
+		"https://XN--e1afmkfd.example/",
+		"https://[2001:db8::1]/",
+		"https://[2001:DB8::1]/",
+		"https://[0:0:0:0:0:0:0:1]/",
+		"http://[0:0:0:0:0:0:0:1]/",
+		"https://[::ffff:1.2.3.4]/",
+		"https://[:]/",
+		"https://xn--/",
+		"https://a.xn--.com/",
+		"https://example.com:443/",
+		"https://example.com:00443/",
+		"https://example.com:08443/",
+		"https://example.com:0/",
+		"http://127.0.0.1:80/",
+		"http://127.0.0.1:/",
+		"https://2130706433/",
+		"https://0x7f000001/",
+		"https://127.1/",
+		"https://0177.0.0.1/",
+		"https://1.2.3.256/",
+		"https://1.2.3.04/",
+		"https://foo.0x/",
+		"https://foo.0x1f/",
+		"https://1.2.3/",
+		"https://1.2.3.4.5/",
+		"https://example.1/",
+		"https://./",
+		"https://a..b/",
+		"https://example.com./",
+		"https://[example.com]/",
+		"https://[abc]/",
+		"https://example.com:65536/",
+	};
+	static const char A[] = "https://a.example/";
+	static const char B[] = "https://b.example/";
+	char url[PH_URL + 2], line[PH_URL + 100];
+	struct ph_host h;
+
+	ph_init(&h);
+	sign_in(&h);
+	CHECK(!strcmp(set_url(&h, "https://example.com/"), "ENOTSUP"));
+	h.opens_url = 1;
+	for (size_t i = 0; i < sizeof(good) / sizeof(*good); i++) {
+		sign_in(&h);
+		CHECK(!strcmp(set_url(&h, good[i]), ""));
+		snprintf(line, sizeof(line), "account-url=%s\n", good[i]);
+		CHECK(has(status(&h, 1000), line));
+	}
+	for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		sign_in(&h);
+		CHECK(!strcmp(set_url(&h, bad[i]), "EINVAL"));
+		/* it did not use up the press */
+		CHECK(!strcmp(set_url(&h, good[0]), ""));
+	}
+
+	/* the longest, and one more: never cut.  A host's is 253 */
+	memset(url, 'a', sizeof(url));
+	memcpy(url, "https://b/", 10);
+	url[PH_URL + 1] = '\0';
+	sign_in(&h);
+	CHECK(!strcmp(set_url(&h, url), "EINVAL"));
+	url[PH_URL] = '\0';
+	CHECK(!strcmp(set_url(&h, url), "") && !strcmp(h.url, url));
+	url[9] = 'a';
+	url[8 + 254] = '\0';
+	sign_in(&h);
+	CHECK(!strcmp(set_url(&h, url), "EINVAL"));
+	url[8 + 253] = '\0';
+	CHECK(!strcmp(set_url(&h, url), ""));
+
+	/* one a press: the same again is no news, one without it keeps it,
+	 * another is refused and changes nothing */
+	sign_in(&h);
+	CHECK(!strcmp(ended(&h, "signing-in", 1), ""));
+	CHECK(!strcmp(set_url(&h, A), "") && !strcmp(set_url(&h, A), ""));
+	CHECK(!strcmp(ended(&h, "signing-in", 1), "") && !strcmp(h.url, A));
+	CHECK(!strcmp(set_url(&h, B), "EPERM") && !strcmp(h.url, A));
+	/* a disconnect is not the sign-in's end */
+	press(&h, "disconnect", &DOWN, 1000);
+	CHECK(!strcmp(h.url, A));
+	/* another Sign in is: its page is not there yet */
+	sign_in(&h);
+	CHECK(!has(status(&h, 1000), "account-url"));
+
+	/* a cancel not told yet is the last sign-in's, not the next one's */
+	sign_in(&h);
+	status(&h, 1001 + PH_BUSY_MS);
+	CHECK(h.cancel_due);
+	press(&h, "sign-in", &DOWN, 2000 + PH_BUSY_MS);
+	OUT(tick, PH_MSG_MAX);
+	OUT(tock, PH_MSG_MAX);
+	ph_tick(&h, 2001 + PH_BUSY_MS, &tick, &tock);
+	CHECK(!tick.len && h.state == PH_SIGNING_IN);
+
+	/* it goes with the sign-in, however that ends, and no other comes
+	 * until the user presses Sign in again */
+	for (int i = 0; i < 9; i++) {
+		sign_in(&h);
+		/* half of them with the page not sent yet */
+		for (int sent = 0; sent < 2; sent++) {
+			sign_in(&h);
+			if (sent)
+				CHECK(!strcmp(set_url(&h, A), ""));
+			switch (i) {
+			case 0:
+				ended(&h, "signed-in", 1);
+				break;
+			case 1:
+				ended(&h, "signed-out", 1);
+				break;
+			case 2:
+				press(&h, "cancel", &DOWN, 1000);
+				break;
+			case 3:
+				press(&h, "sign-out", &DOWN, 1000);
+				break;
+			case 4:
+				press(&h, "remove-device", &DOWN, 1000);
+				break;
+			case 5:
+				ph_restarted(&h);
+				break;
+			case 6:
+				ph_gone(&h);
+				ph_restarted(&h);
+				break;
+			case 7:
+				status(&h, 1001 + PH_BUSY_MS);
+				break;
+			default:
+				ended(&h, "removing", 1);
+			}
+			CHECK(!has(status(&h, 1000), "account-url"));
+			CHECK(!strcmp(set_url(&h, A), "EPERM") && !h.url[0]);
+		}
+	}
+	/* a page says which press it follows: a late one of a sign-in given up
+	 * is not the next one's, and does not take its turn */
+	static const struct {
+		const char *msg, *err;
+	} late[] = {
+		{ "state=signing-in\npress=7\nurl=https://old.example/",
+		  "ESTALE" },
+		{ "state=signing-in\npress=7", "ESTALE" },
+		{ "state=signed-out\npress=7", "ESTALE" },
+		{ "state=signing-in\npress=\nurl=https://old.example/",
+		  "ESTALE" },
+		{ "state=signing-in\npress=08\nurl=https://old.example/",
+		  "ESTALE" },
+		{ "state=signing-in\nurl=https://old.example/", "EINVAL" },
+		{ "state=signing-in\nmessage=old", "EINVAL" },
+		{ "state=signing-in\npress=8\nurl=https://a.example/", "" },
+	};
+	h.press = 6;
+	sign_in(&h);
+	CHECK(!strcmp(g_event, "ev=user\naction=sign-in\npress=7\n"));
+	press(&h, "cancel", &DOWN, 1000);
+	CHECK(!strcmp(g_event, "ev=user\naction=cancel\n"));
+	sign_in(&h);
+	for (size_t i = 0; i < sizeof(late) / sizeof(*late); i++) {
+		const struct ph_host was = h;
+		snprintf(line, sizeof(line), "op=account-set\n%s\n",
+			 late[i].msg);
+		CHECK(!strcmp(req(&h, line, &DOWN, 1000), late[i].err));
+		if (late[i].err[0])
+			CHECK(!memcmp(&was, &h, sizeof(h)));
+	}
+	CHECK(!strcmp(h.url, A));
+
+	/* what ends a sign-in the user pressed for names it: a late word on
+	 * another neither ends it nor takes its page's turn */
+	static const char *const ends[] = { "signed-out", "signed-in",
+					    "removing" };
+	for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); i++) {
+		for (int sent = 0; sent < 2; sent++) {
+			sign_in(&h);
+			if (sent)
+				set_url(&h, A);
+			CHECK(!strcmp(ended(&h, ends[i], 0), "EINVAL"));
+			CHECK(!strcmp(set_url(&h, A), ""));
+			/* the cancel it is told of does not end it either */
+			press(&h, "cancel", &DOWN, 1000);
+			CHECK(!strcmp(ended(&h, ends[i], 0), "EINVAL"));
+			CHECK(!strcmp(ended(&h, ends[i], 1), ""));
+			/* over: the next word needs none */
+			CHECK(!strcmp(ended(&h, ends[i], 0), ""));
+			/* nor one the provider begins itself */
+			CHECK(!strcmp(ended(&h, "signing-in", 0), ""));
+			CHECK(!strcmp(ended(&h, ends[i], 0), ""));
+		}
+	}
+	/* nor does one it does not know of, or that it began itself */
+	sign_in(&h);
+	ph_restarted(&h);
+	CHECK(!strcmp(ended(&h, "signed-out", 0), ""));
+	CHECK(!strcmp(ended(&h, "signing-in", 0), ""));
+	CHECK(!strcmp(ended(&h, "signed-in", 0), ""));
+	sign_in(&h);
+	press(&h, "sign-out", &DOWN, 1000);
+	CHECK(!strcmp(ended(&h, "signing-in", 0), ""));
+	CHECK(!strcmp(ended(&h, "signed-out", 0), ""));
+	sign_in(&h);
+	status(&h, 1001 + PH_BUSY_MS);
+	CHECK(!strcmp(ended(&h, "signing-in", 0), ""));
+	CHECK(!strcmp(ended(&h, "signed-out", 0), ""));
+
+	/* it is a signing-in's alone */
+	static const char *const not_in[] = { "signed-out", "signed-in",
+					      "removing" };
+	for (size_t i = 0; i < sizeof(not_in) / sizeof(*not_in); i++) {
+		sign_in(&h);
+		snprintf(line, sizeof(line),
+			 "op=account-set\nstate=%s\npress=%u\nurl=%s\n",
+			 not_in[i], (unsigned)h.press, A);
+		CHECK(!strcmp(req(&h, line, &DOWN, 1000), "EINVAL") &&
+		      h.state == PH_SIGNING_IN);
+	}
+
+	/* and it comes while the user waits, however often the provider says
+	 * that it is still at it; the same one may be said again later */
+	for (int in_time = 0; in_time < 2; in_time++) {
+		uint64_t t = 1000;
+		sign_in(&h);
+		if (in_time)
+			CHECK(!strcmp(set_url(&h, A), ""));
+		for (int i = 0; i < 3; i++) {
+			t += PH_BUSY_MS / 2 + 1;
+			CHECK(has(status(&h, t), "account=signing-in"));
+			snprintf(line, sizeof(line),
+				 "op=account-set\nstate=signing-in\npress=%u\n",
+				 (unsigned)h.press);
+			CHECK(!strcmp(req(&h, line, &DOWN, t), ""));
+		}
+		snprintf(line, sizeof(line),
+			 "op=account-set\nstate=signing-in\npress=%u\nurl=%s\n",
+			 (unsigned)h.press, A);
+		CHECK(!strcmp(req(&h, line, &DOWN, t), in_time ? "" : "EPERM"));
+	}
+
+	/* a host that opens no page tells no press, and looks at none */
+	ph_init(&h);
+	sign_in(&h);
+	CHECK(!strcmp(g_event, "ev=user\naction=sign-in\n"));
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signing-in\npress=9\n",
+			  &DOWN, 1000),
+		      ""));
+}
+
 /* a reply holds its messages: copied or returned, it says the same */
 static void test_copy(void)
 {
@@ -1020,6 +1386,11 @@ static void test_sizes(void)
 	OUT(st, PH_STATUS_MAX);
 	ph_status(&h, 1000, &st);
 	CHECK(!st.failed && st.len > 4 * PH_TEXT);
+	h.state = PH_SIGNING_IN;
+	memset(h.url, 'h', PH_URL);
+	reset(&st);
+	ph_status(&h, 1000, &st);
+	CHECK(!st.failed && st.len > 4 * PH_TEXT + PH_URL);
 
 	/* a reply: the longest id, a platform's message of any length */
 	char msg[2100];
@@ -1119,6 +1490,7 @@ int main(void)
 	test_reason_and_id();
 	test_disk();
 	test_gone();
+	test_url();
 	test_sizes();
 	test_zero();
 	test_copy();

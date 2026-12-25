@@ -10,11 +10,11 @@
  * test/fuzz/phost_fuzz.c).
  *
  * A provider asks its host for things: the account the GUI shows, the
- * managed tunnel, and facts it cannot read as the user (PH_READ_DISK); it
- * opens its own sign-in page.  phost decides what it may have, keeps the
- * account, says what the GUI shows of it (docs/GUI-CONTRACT.md section 1),
- * and writes the provider's events.  It starts, stops and reads nothing
- * itself: it tells the platform to (PH_START, PH_STOP, PH_READ_DISK).  No
+ * managed tunnel, facts it cannot read as the user (PH_READ_DISK), and its
+ * sign-in page opened where it cannot itself (opens_url).  phost decides what
+ * it may have, keeps the account, says what the GUI shows of it
+ * (docs/GUI-CONTRACT.md section 1), and writes the provider's events.  It
+ * starts, stops and reads nothing itself: it tells the platform to (PH_START, PH_STOP, PH_READ_DISK).  No
  * threads, no clock (times are given: a monotonic clock in ms, never 0), no
  * allocation: it writes into the caller's buffers; every length bounded.
  * The platform holds one struct ph_host per provider, under its own lock.
@@ -38,6 +38,7 @@ extern "C" {
 #endif
 
 #define PH_TEXT 256 /* a shown text: a message, a name */
+#define PH_URL 2048 /* a sign-in page's address */
 #define PH_BUSY_MS (2 * 60 * 1000ULL) /* signing-in, removing: then timeout */
 #define PH_LOG_LINES 30 /* op=log: at most so many lines ... */
 #define PH_LOG_MS 10000ULL /* ... in so long */
@@ -51,7 +52,7 @@ extern "C" {
 /* The most a message phost writes can be, with its NUL: a buffer this
  * size always holds it */
 #define PH_MSG_MAX 1024 /* a reply or an event */
-#define PH_STATUS_MAX 2048 /* ph_status */
+#define PH_STATUS_MAX 4096 /* ph_status */
 #define PH_READ_MAX 24576 /* ph_read_done: PH_VOLUMES lines of a name each */
 
 /* An output: text appended to the caller's buffer, NUL-ended.  One that
@@ -76,6 +77,10 @@ struct ph_host {
 	enum ph_account state;
 	int enrolled;
 	char user[PH_TEXT + 1], org[PH_TEXT + 1], error[33], text[PH_TEXT + 1];
+	char url[PH_URL + 1]; /* signing in: the page the GUI opens */
+	int url_due; /* the user pressed Sign in: one page may follow */
+	uint64_t pressed; /* when they did, while that sign-in goes on and
+			   * the provider knows of it; else 0 */
 	uint64_t busy_since; /* signing-in or removing: when */
 	char reason[33],
 		reason_text[PH_TEXT + 1]; /* why the tunnel last went down */
@@ -90,7 +95,11 @@ struct ph_host {
 	/* The platform's, after ph_init: what it reads (PH_READS_*).  Any
 	 * other read is answered ENOTSUP */
 	unsigned reads;
+	/* The platform's too: the GUI opens account-url.  Else account-set's
+	 * url is answered ENOTSUP, and the provider opens its page itself */
+	int opens_url;
 	int gone; /* no provider is connected (ph_gone) */
+	uint32_t press; /* the number of the last Sign in */
 	uint64_t read_since; /* a read under way: since when; 0 if none */
 	uint32_t read_gen; /* its number, as the platform was given it */
 	char read_id[33];
@@ -156,7 +165,8 @@ struct ph_reply {
 void ph_body(const char *msg, size_t len, const char **body, size_t *n);
 
 /* A message as one line for a log: its keys, and of a body (a profile,
- * which holds keys) only its size.  Into @out, @cap with its NUL */
+ * which holds keys) and of a url (it may hold a sign-in's secret) only the
+ * size.  Into @out, @cap with its NUL */
 void ph_summary(const char *msg, size_t len, char *out, size_t cap);
 
 /* A provider's request: the reply (with the request's id=) in r->text.
