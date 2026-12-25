@@ -152,25 +152,60 @@ static void copy(char *dst, size_t cap, const char *src)
 /* ------------------------------------------------------------------ */
 /* The rules */
 
+/* The character at @s, of @n bytes left: its length, 0 if it is not UTF-8
+ * (a stray or missing byte, a longer form than needed, a surrogate) */
+static size_t utf8(const char *s, size_t n, uint32_t *ch)
+{
+	static const uint32_t least[] = { 0, 0, 0x80, 0x800, 0x10000 };
+	const unsigned char *u = (const unsigned char *)s;
+	size_t len = u[0] < 0x80	   ? 1 :
+		     (u[0] & 0xe0) == 0xc0 ? 2 :
+		     (u[0] & 0xf0) == 0xe0 ? 3 :
+		     (u[0] & 0xf8) == 0xf0 ? 4 :
+					     0;
+	if (!len || len > n)
+		return 0;
+	*ch = len == 1 ? u[0] : u[0] & (0x7fu >> len);
+	for (size_t i = 1; i < len; i++) {
+		if ((u[i] & 0xc0) != 0x80)
+			return 0;
+		*ch = *ch << 6 | (u[i] & 0x3f);
+	}
+	if (*ch < least[len] || *ch > 0x10ffff ||
+	    (*ch >= 0xd800 && *ch <= 0xdfff))
+		return 0;
+	return len;
+}
+
 size_t ph_clean(const char *s, size_t n, char *out, size_t cap)
 {
-	size_t i, o = 0;
+	size_t o = 0, len;
 	if (!cap)
 		return 0;
-	for (i = 0; i < n && o + 1 < cap; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (c == '\t' || c == '\n' || c == '\r')
-			c = ' ';
-		else if (c < 0x20 || c == 0x7f)
+	for (size_t i = 0; i < n; i += len) {
+		uint32_t c = 0;
+		len = utf8(s + i, n - i, &c);
+		if (!len) {
+			len = 1; /* no character: dropped */
 			continue;
-		out[o++] = (char)c;
-	}
-	/* cut: the last character goes whole if it was cut in two */
-	if (i < n && o && ((unsigned char)s[i] & 0xc0) == 0x80) {
-		while (o && ((unsigned char)out[o - 1] & 0xc0) == 0x80)
-			o--;
-		if (o)
-			o--; /* its first byte */
+		}
+		/* what breaks a line, Unicode's own too */
+		int space = c == '\t' || c == '\n' || c == '\r' || c == 0x85 ||
+			    c == 0x2028 || c == 0x2029;
+		/* controls, and those that turn the text around them */
+		if (!space && (c < 0x20 || (c >= 0x7f && c <= 0x9f) ||
+			       c == 0x61c || c == 0x200e || c == 0x200f ||
+			       (c >= 0x202a && c <= 0x202e) ||
+			       (c >= 0x2066 && c <= 0x2069)))
+			continue;
+		if (o + (space ? 1 : len) >= cap)
+			break; /* cut, the last character whole */
+		if (space) {
+			out[o++] = ' ';
+		} else {
+			memcpy(out + o, s + i, len);
+			o += len;
+		}
 	}
 	out[o] = '\0';
 	return o;

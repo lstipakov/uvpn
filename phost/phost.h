@@ -222,9 +222,9 @@ void ph_event_shutdown(struct ph_out *ev);
 void ph_status(struct ph_host *h, uint64_t now, struct ph_out *out);
 
 /* For tests and for the platform */
-/* @s as one line of text into @out (@cap with its NUL): control characters
- * dropped, tabs and line breaks as spaces, cut on a UTF-8 character.
- * Returns its length */
+/* @s as one line of text into @out (@cap with its NUL): tabs and line breaks,
+ * Unicode's too, as spaces; other controls, those of the text's direction and
+ * what is not UTF-8 dropped; cut on a character.  Returns its length */
 size_t ph_clean(const char *s, size_t n, char *out, size_t cap);
 /* [a-z0-9-], 1 to 32 */
 int ph_valid_code(const char *s);

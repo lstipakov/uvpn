@@ -41,7 +41,7 @@ static const struct ph_tunnel OTHER = { PH_UP, PH_OTHER, 0 };
 static const struct ph_tunnel STARTING = { PH_DOWN, PH_NOBODY, 1 };
 
 /* the last reply, event and status, as text */
-static char g_reply[4096], g_event[4096], g_status[4096];
+static char g_reply[4096], g_event[4096], g_status[PH_STATUS_MAX];
 static struct ph_reply g_r;
 
 /* the platform's check: a profile that starts "bad" may not run */
@@ -116,6 +116,33 @@ static void test_rules(void)
 	CHECK(!strcmp(out, "\xc3\xa9"));
 	ph_clean("ab\xe2\x82\xac", 5, out, 4);
 	CHECK(!strcmp(out, "ab"));
+	/* Unicode's line breaks and controls: no GUI may see a new line */
+	char uni[32];
+	ph_clean("a\xe2\x80\xa8"
+		 "b\xe2\x80\xa9"
+		 "c\xc2\x85"
+		 "d\xc2\x9b"
+		 "e\xc2\xa0\xe2\x80\xa6",
+		 20, uni, sizeof(uni));
+	CHECK(!strcmp(uni, "a b c de\xc2\xa0\xe2\x80\xa6"));
+	/* nor what turns the text around, or is no UTF-8: a stray byte, a
+	 * longer form than needed, a surrogate, past the last, cut */
+	ph_clean("a\xd8\x9c\xe2\x80\x8e\xe2\x80\x8f", 9, uni, sizeof(uni));
+	CHECK(!strcmp(uni, "a"));
+	ph_clean("a\xe2\x80\xae"
+		 "b\xe2\x81\xa6"
+		 "c\x85"
+		 "d\xc0\xaf"
+		 "e\xe0\x80\xaf"
+		 "f",
+		 18, uni, sizeof(uni));
+	CHECK(!strcmp(uni, "abcdef"));
+	ph_clean("a\xed\xa0\x80"
+		 "b\xf4\x90\x80\x80"
+		 "c\xf8"
+		 "d\xf0\x9f\x98\x80\xe2\x80",
+		 18, uni, sizeof(uni));
+	CHECK(!strcmp(uni, "abcd\xf0\x9f\x98\x80"));
 	ph_clean("abc", 3, out, 4);
 	CHECK(!strcmp(out, "abc"));
 	char none[1] = { 'x' };

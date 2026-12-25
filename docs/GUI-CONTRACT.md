@@ -41,9 +41,10 @@ is the managed tunnel's.
 | `tunnel-text` | with `tunnel-reason`: the provider's message or the failure, 512 |
 
 The host sends the provider's texts as one line, cut to 256 bytes
-(PROVIDER.md); the GUI cleans `account-text` and `tunnel-text` as
-multi-line fields (STATUS.md), and the limits above, in code points, are
-its own second check.
+(PROVIDER.md). The status's lines end with LF alone: a GUI splits it at
+no other line break, Unicode's included. The GUI cleans `account-text`
+and `tunnel-text` as multi-line fields (STATUS.md), and the limits above,
+in code points, are its own second check.
 
 ## 2. Commands (managed mode)
 

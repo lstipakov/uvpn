@@ -15,9 +15,9 @@ Android. The messages and the rules below are the same everywhere.
 
 ## Messages
 
-`key=value` lines; of a key given twice the first counts. A request has
-`op=` and `id=` (at most 32 bytes; a longer one is refused, `EINVAL`,
-with no `id` in the reply); its reply
+`key=value` lines, in UTF-8; of a key given twice the first counts. A
+request has `op=` and `id=` (at most 32 bytes; a longer one is refused,
+`EINVAL`, with no `id` in the reply); its reply
 carries the `id`, and `status=ok` or `status=error` with `errno=` and
 `message=`. An event has `ev=`. A body comes after an empty line: the
 profile of `tunnel-up`, and the facts in the reply to
@@ -208,9 +208,10 @@ the host do is bounded:
   a restart of the provider does not.
 - **Facts:** the host reads for the provider only what this document
   names (`disk-encryption`), only when it asks, and gives them raw.
-- **Text** is one line: tabs and line breaks become spaces, other
-  control characters are dropped, and it is cut at 256 bytes on a UTF-8
-  character.
+- **Text** is one line, cut at 256 bytes on a UTF-8 character: tabs and
+  line breaks, Unicode's too, become spaces; other control characters,
+  those that turn the direction of the text, and bytes that are not UTF-8
+  are dropped.
 - **Never:** a file path, a command, a program to start, an interface
   name, or a network setting outside a profile.
 
