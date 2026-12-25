@@ -15,8 +15,9 @@ Android. The messages and the rules below are the same everywhere.
 
 ## Messages
 
-`key=value` lines. A request has `op=` and `id=` (at most 32 bytes; a
-longer one is refused, `EINVAL`, with no `id` in the reply); its reply
+`key=value` lines; of a key given twice the first counts. A request has
+`op=` and `id=` (at most 32 bytes; a longer one is refused, `EINVAL`,
+with no `id` in the reply); its reply
 carries the `id`, and `status=ok` or `status=error` with `errno=` and
 `message=`. An event has `ev=`. A body comes after an empty line: the
 profile of `tunnel-up`, and the facts in the reply to
